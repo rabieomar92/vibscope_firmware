@@ -5620,6 +5620,7 @@ void setup() {
   // [WIFI AP] Load configuration first so the portal can use AP-only mode when
   // no STA network exists, avoiding an unnecessary second radio interface.
   loadPreferences();
+  unitSyncApplyFactoryNetwork();  // [Athena-4] unit-file network, first boot only
   // IVSS owns credentials in Preferences. Keep the Arduino WiFi driver
   // from separately persisting stale PSK/802.1X state across retries.
   WiFi.persistent(false);

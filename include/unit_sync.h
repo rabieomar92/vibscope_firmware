@@ -704,6 +704,49 @@ bool unitSyncLoadFactoryProfile(ModbusSensorProfile &profile) {
 #endif
 }
 
+// Network settings written into the unit file at flashing (optional). A
+// freshly flashed board has no WiFi settings; it takes these and connects
+// without the setup page. They carry the unit file's network revision as their
+// version, with origin 0, so all boards flashed together agree, and a later
+// save on any setup page (a higher version) still wins.
+void unitSyncApplyFactoryNetwork() {
+#if defined(VIBSCOPE_UNIT_HAS_NETWORK)
+  using namespace unitsync_device;
+  if (wifiSsid.length() > 0) return;  // keep settings saved on this board
+  unitsync::NetworkConfig config = {};
+  config.version = VIBSCOPE_UNIT_NETWORK_REVISION;
+  config.origin = 0;
+  copyText(config.ssid, sizeof(config.ssid), String(VIBSCOPE_UNIT_WIFI_SSID));
+  copyText(config.password, sizeof(config.password), String(VIBSCOPE_UNIT_WIFI_PASSWORD));
+  copyText(config.enterpriseUser, sizeof(config.enterpriseUser),
+           String(VIBSCOPE_UNIT_WIFI_ENTERPRISE_USER));
+  copyText(config.broker, sizeof(config.broker), String(VIBSCOPE_UNIT_MQTT_BROKER));
+  copyText(config.mqttUser, sizeof(config.mqttUser), String(VIBSCOPE_UNIT_MQTT_USER));
+  copyText(config.mqttPassword, sizeof(config.mqttPassword), String(VIBSCOPE_UNIT_MQTT_PASSWORD));
+  config.mqttPort = VIBSCOPE_UNIT_MQTT_PORT;
+  if (!unitsync::configFieldsValid(config)) {
+    UNIT_LOG_PRINTLN("[Unit] Network settings from the unit file are invalid; use the setup page.");
+    return;
+  }
+  wifiSsid = config.ssid;
+  wifiPass = config.password;
+  wifiEnterpriseUser = config.enterpriseUser;
+  mqttBroker = config.broker;
+  mqttUser = config.mqttUser;
+  mqttPass = config.mqttPassword;
+  mqttPort = config.mqttPort;
+  if (!persistCurrentConfig()) {
+    UNIT_LOG_PRINTLN("[Unit] Network settings from the unit file could not be saved: " +
+                     lastConfigStorageError);
+  }
+  saveVersion(config.version, config.origin);
+  lastEvent = "network settings from the unit file (revision " + String(config.version) + ")";
+  UNIT_LOG_PRINTF("[Unit] Using network settings from the unit file: WiFi '%s', MQTT %s:%u.\n",
+                  config.ssid, config.broker, (unsigned)config.mqttPort);
+  memset(&config, 0, sizeof(config));
+#endif
+}
+
 // Factory names for a freshly flashed board: the setup AP name and the
 // identification name published to the dashboard. Both stay editable on the
 // board's setup page; a saved custom value is kept until the next flash.
@@ -776,6 +819,7 @@ void unitSyncService() {}
 void unitSyncLocalNetworkSaved(bool) {}
 String unitSyncSaveMessage(bool) { return ""; }
 String unitSyncDefaultApSsid() { return deviceId; }
+void unitSyncApplyFactoryNetwork() {}
 String unitSyncDefaultName() { return ""; }
 bool unitSyncLoadFactoryProfile(ModbusSensorProfile &) { return false; }
 void appendUnitSyncStatus(String &json, unsigned long) {

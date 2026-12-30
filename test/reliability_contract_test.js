@@ -382,3 +382,5 @@ assert.match(source, /BASELINE_RETRY_INTERVAL_MS - 10000UL/);
 // Athena-4 slot names: a unit board starts with its slot name, not its serial.
 assert.match(source, /if \(ssidWasFactoryDefault\) setupApSsid = unitSyncDefaultApSsid\(\);/);
 assert.match(source, /if \(identificationName\.length\(\) == 0\) identificationName = unitSyncDefaultName\(\);/);
+// Athena-4 unit-file network: applied once after flashing, before WiFi starts.
+assert.match(source, /loadPreferences\(\);\s*unitSyncApplyFactoryNetwork\(\);[^\n]*\n\s*\/\/ IVSS owns credentials in Preferences\./);

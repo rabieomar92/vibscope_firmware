@@ -46,12 +46,12 @@ class SlotRow:
         self.status = tk.StringVar(value="not flashed")
         self.serial = tk.StringVar(value="")
         self.label = ttk.Label(parent, text=f"Slot {slot}", width=7)
-        self.name_entry = ttk.Entry(parent, textvariable=self.name, width=22)
+        self.name_entry = ttk.Entry(parent, textvariable=self.name, width=20)
         self.name_entry.bind("<KeyRelease>", lambda _event: app.mark_changed())
         self.combo = ttk.Combobox(parent, textvariable=self.profile, state="readonly",
-                                  values=fu.list_profiles(), width=26)
+                                  values=fu.list_profiles(), width=24)
         self.combo.bind("<<ComboboxSelected>>", lambda _event: app.mark_changed())
-        self.status_label = ttk.Label(parent, textvariable=self.status, width=18)
+        self.status_label = ttk.Label(parent, textvariable=self.status, width=16)
         self.serial_label = ttk.Label(parent, textvariable=self.serial, width=24)
         self.button = ttk.Button(parent, text="Flash this slot", command=lambda: app.start_flash([slot]))
         row = slot
@@ -72,7 +72,7 @@ class FlasherApp:
     def __init__(self, root):
         self.root = root
         root.title("VibScope Unit Flasher - Athena-4")
-        root.minsize(1060, 600)
+        root.minsize(1060, 740)
         self.names_unit = ""
         self.events = queue.Queue()
         self.rows = []
@@ -87,6 +87,11 @@ class FlasherApp:
         self.port = tk.StringVar()
         self.check_profile = tk.BooleanVar(value=True)
         self.key_status = tk.StringVar()
+        self.net_enabled = tk.BooleanVar(value=False)
+        self.net = {field: tk.StringVar() for field in fu.NETWORK_FIELDS}
+        self.net["port"].set("1883")
+        self.show_passwords = tk.BooleanVar(value=False)
+        self.network = None
         self.port_note = tk.StringVar()
 
         self.build()
@@ -143,7 +148,37 @@ class FlasherApp:
         self.save_button = ttk.Button(buttons, text="Save unit", command=self.save_unit)
         self.save_button.pack(side="left", padx=12)
 
-        flash = ttk.LabelFrame(self.root, text="3. Flash")
+        net = ttk.LabelFrame(self.root, text="3. Network for all slots (optional)")
+        net.pack(fill="x", **pad)
+        ttk.Checkbutton(net, text="Set WiFi and MQTT at flashing, so the boards connect without the setup page",
+                        variable=self.net_enabled, command=self.network_toggled).grid(
+            row=0, column=0, columnspan=6, sticky="w", **pad)
+        self.net_widgets = []
+        fields = (("WiFi name (SSID)", "ssid", 0, 0), ("WiFi password", "password", 0, 2),
+                  ("Enterprise user", "enterpriseUser", 0, 4), ("MQTT broker", "broker", 1, 0),
+                  ("MQTT port", "port", 1, 2), ("MQTT user", "mqttUser", 2, 0),
+                  ("MQTT password", "mqttPassword", 2, 2))
+        self.password_entries = []
+        for label, field, row, column in fields:
+            ttk.Label(net, text=label).grid(row=row + 1, column=column, sticky="w", **pad)
+            entry = ttk.Entry(net, textvariable=self.net[field], width=8 if field == "port" else 20)
+            entry.grid(row=row + 1, column=column + 1, sticky="w", **pad)
+            entry.bind("<KeyRelease>", lambda _event: self.mark_changed())
+            if "assword" in field:
+                entry.configure(show="*")
+                self.password_entries.append(entry)
+            self.net_widgets.append(entry)
+        show = ttk.Checkbutton(net, text="Show passwords", variable=self.show_passwords,
+                               command=self.toggle_passwords)
+        show.grid(row=3, column=4, columnspan=2, sticky="w", **pad)
+        self.net_widgets.append(show)
+        ttk.Label(net, foreground="#555",
+                  text="Leave Enterprise user empty for a normal WiFi. Kept in units/<unit>.network.json, "
+                       "next to the key: keep the units folder private.").grid(
+            row=4, column=0, columnspan=6, sticky="w", padx=6, pady=(0, 4))
+        self.network_toggled()
+
+        flash = ttk.LabelFrame(self.root, text="4. Flash")
         flash.pack(fill="x", **pad)
         ttk.Label(flash, text="COM port").grid(row=0, column=0, sticky="w", **pad)
         self.port_combo = ttk.Combobox(flash, textvariable=self.port, width=40)
@@ -198,6 +233,29 @@ class FlasherApp:
         self.names_unit = self.unit_name()
         self.update_buttons()
 
+    def network_toggled(self):
+        state = "normal" if self.net_enabled.get() else "disabled"
+        for widget in self.net_widgets:
+            widget.configure(state=state)
+        self.mark_changed()
+
+    def toggle_passwords(self):
+        for entry in self.password_entries:
+            entry.configure(show="" if self.show_passwords.get() else "*")
+
+    def load_network_fields(self, unit):
+        stored = fu.read_network_file(unit) if unit else {}
+        for field in fu.NETWORK_FIELDS:
+            default = "1883" if field == "port" else ""
+            self.net[field].set(str(stored.get(field, default)))
+        self.net_enabled.set(bool(stored) and bool(stored.get("enabled", True)))
+        self.network_toggled()
+
+    def network_values(self):
+        values = {field: self.net[field].get().strip() if field != "password" and "assword" not in field
+                  else self.net[field].get() for field in fu.NETWORK_FIELDS}
+        return values
+
     def unit_name_typed(self):
         # Slot names that still follow the old unit name follow the new one.
         new_unit = self.unit_name()
@@ -214,6 +272,7 @@ class FlasherApp:
         unit = self.unit_name()
         self.set_rows([(default, fu.default_slot_name(unit, slot)) for slot in range(1, count + 1)])
         self.customer.set("")
+        self.load_network_fields("")
         self.unsaved = True
         self.update_key_status()
 
@@ -233,6 +292,7 @@ class FlasherApp:
             return
         self.set_rows([(slots[slot]["profile"], slots[slot]["name"]) for slot in sorted(slots)])
         self.customer.set(fu.read_customer(unit))
+        self.load_network_fields(unit)
         try:
             import json
             history = json.loads(log_file.read_text(encoding="utf-8")) if log_file.exists() else []
@@ -288,6 +348,11 @@ class FlasherApp:
             return False
         try:
             unit_file = fu.save_unit_file(unit, slots, self.customer.get().strip())
+            values = self.network_values()
+            if self.net_enabled.get():
+                fu.save_network(unit, values, enabled=True)
+            elif fu.network_path(unit).exists() or values["ssid"]:
+                fu.save_network(unit, values, enabled=False)
         except fu.FlashError as error:
             messagebox.showerror("Save unit", str(error))
             return False
@@ -326,9 +391,15 @@ class FlasherApp:
                 return
         try:
             self.key = fu.read_or_create_key(key_file)
+            self.network = fu.load_network(unit)
         except fu.FlashError as error:
-            messagebox.showerror("Unit key", str(error))
+            messagebox.showerror("Unit", str(error))
             return
+        if self.network:
+            self.write_log(f"Network: WiFi '{self.network['ssid']}', MQTT {self.network['broker']}:"
+                           f"{self.network['port']} (revision {self.network['revision']}).")
+        else:
+            self.write_log("No network settings: set WiFi and MQTT on one board's setup page after flashing.")
         self.update_key_status()
         self.plan = list(slots)
         self.flashed_now = []
@@ -381,7 +452,8 @@ class FlasherApp:
                 else:
                     self.events.put(("log", f"Slot {slot}: board already runs '{running}'."))
             self.events.put(("status", slot, "flashing... (about 1 minute)"))
-            fu.write_identity_header(unit, slot, len(self.rows), self.key, profile_text, slot_name)
+            fu.write_identity_header(unit, slot, len(self.rows), self.key, profile_text, slot_name,
+                                     self.network)
             try:
                 code = fu.upload(port, "athena-4", lambda line: self.events.put(("log", line)))
             finally:
@@ -440,11 +512,16 @@ class FlasherApp:
         if self.flashed_now:
             slots = ", ".join(str(slot) for slot in self.flashed_now)
             self.write_log(f"Done. Flashed slot {slots}.")
+            if self.network:
+                next_step = (f"Next: power the whole unit. The boards connect to WiFi "
+                             f"'{self.network['ssid']}' by themselves.")
+            else:
+                next_step = ("Next: power the whole unit, join ONE board's setup AP and save the WiFi "
+                             "and MQTT settings there. The other boards copy them.")
             messagebox.showinfo(
                 "Done",
-                f"Flashed slot {slots} of {self.unit_name()}.\n\n"
-                "Next: power the whole unit, join ONE board's setup AP and save the WiFi and MQTT "
-                "settings there. The other boards copy them.\n\nLabel each board with its slot number.")
+                f"Flashed slot {slots} of {self.unit_name()}.\n\n{next_step}\n\n"
+                "Label each board with its slot name.")
         else:
             self.write_log("Nothing was flashed.")
 
@@ -459,6 +536,11 @@ class FlasherApp:
             row.name_entry.configure(state=state)
         for widget in (self.flash_all_button, self.save_button, self.unit_combo, self.port_combo):
             widget.configure(state=state)
+        if busy:
+            for widget in self.net_widgets:
+                widget.configure(state="disabled")
+        else:
+            self.network_toggled()
         self.stop_button.configure(state="normal" if busy else "disabled")
         self.update_buttons()
 
