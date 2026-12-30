@@ -203,6 +203,19 @@ def apply_slot_names(source):
     return source
 
 
+def apply_factory_network(source):
+    """Athena-4: optional WiFi/MQTT settings from the unit file, applied on the
+    first boot after flashing so the unit connects without the setup page."""
+    if "unitSyncApplyFactoryNetwork();" in source:
+        return source  # already applied (maintained source)
+    return _replace(
+        source,
+        "  loadPreferences();\n  // IVSS owns credentials in Preferences.",
+        "  loadPreferences();\n"
+        "  unitSyncApplyFactoryNetwork();  // [Athena-4] unit-file network, first boot only\n"
+        "  // IVSS owns credentials in Preferences.")
+
+
 def apply_version(source):
     old = 'const char         *FIRMWARE_VERSION           = "Athena-3";'
     if source.count(old) != 1:

@@ -75,6 +75,23 @@ Both can still be changed on the board's setup page. The MQTT topic still uses
 the serial, so the dashboard keeps one record per board. Older unit files
 without names get the default names.
 
+### Network settings at flashing (optional)
+
+In the flasher window, tick **Set WiFi and MQTT at flashing** and fill in the
+WiFi name and password, an Enterprise user if the site uses one, and the MQTT
+broker, port, user and password. Every board flashed for the unit then starts
+already configured and connects by itself, so the phone setup is not needed.
+
+- The settings are kept in `units/<unit>.network.json`, next to the unit key.
+  Keep the `units` folder private: it holds the WiFi and MQTT passwords.
+- They are written only on the first boot after flashing. A board keeps any
+  settings that were saved on it later.
+- They carry a revision number that rises each time you change them. All
+  boards flashed together agree, and a later change on any board's setup page
+  still spreads to the others as before.
+- The setup page still works as before, for example on site when the WiFi
+  password changes.
+
 ### Setup
 
 1. Power the whole unit.

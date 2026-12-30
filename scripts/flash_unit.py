@@ -15,6 +15,10 @@ Later, all slots again (reads the unit file):
 Re-flash one board only:
     python scripts/flash_unit.py --unit VS4-001 --port COM5 --slot 3
 
+Optional network settings (WiFi and MQTT) are kept in units/<UNIT>.network.json,
+next to the key. When present and enabled, every flashed board starts already
+configured and connects without the setup page. Set them in the window.
+
 Each slot has a name, by default <UNIT>-CH<slot> (VS4-001-CH1). A board shows
 it as its setup WiFi name and as its name on the dashboard. Give your own
 names with --names when creating a unit, or edit the unit file. The window
@@ -55,6 +59,94 @@ class FlashError(Exception):
 
 
 # --- Unit file and key ---------------------------------------------------------
+
+def network_path(unit):
+    return UNITS_DIR / f"{unit}.network.json"
+
+
+NETWORK_FIELDS = ("ssid", "password", "enterpriseUser", "broker", "port", "mqttUser", "mqttPassword")
+
+
+def check_network(network):
+    """Same rules as the board's setup page."""
+    ssid = network.get("ssid", "")
+    password = network.get("password", "")
+    enterprise = network.get("enterpriseUser", "")
+    if not 1 <= len(ssid.encode("utf-8")) <= 32:
+        raise FlashError("WiFi name (SSID) must be 1-32 characters.")
+    if enterprise:
+        if not password:
+            raise FlashError("Enterprise WiFi needs a password.")
+        if len(enterprise.encode("utf-8")) > 127:
+            raise FlashError("Enterprise username is longer than 127 characters.")
+    elif password and not 8 <= len(password.encode("utf-8")) <= 63:
+        raise FlashError("A WiFi password must be 8-63 characters, or empty for an open network.")
+    if len(password.encode("utf-8")) > 64:
+        raise FlashError("WiFi password is longer than 64 characters.")
+    broker = network.get("broker", "")
+    if not 1 <= len(broker.encode("utf-8")) <= 128:
+        raise FlashError("MQTT broker must be 1-128 characters.")
+    try:
+        port = int(network.get("port", 1883))
+    except (TypeError, ValueError):
+        raise FlashError("MQTT port must be a number from 1 to 65535.") from None
+    if not 1 <= port <= 65535:
+        raise FlashError("MQTT port must be a number from 1 to 65535.")
+    for field in ("mqttUser", "mqttPassword"):
+        if len(network.get(field, "").encode("utf-8")) > 64:
+            raise FlashError("MQTT user and password must be 64 characters or fewer.")
+
+
+def load_network(unit):
+    """Return the unit's network settings, or None when not set or disabled."""
+    try:
+        network = json.loads(network_path(unit).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except json.JSONDecodeError as error:
+        raise FlashError(f"{unit}.network.json is not valid JSON: {error}") from None
+    if not network.get("enabled", True):
+        return None
+    check_network(network)
+    return network
+
+
+def read_network_file(unit):
+    """Raw file contents for the window, including disabled settings."""
+    try:
+        return json.loads(network_path(unit).read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        return {}
+
+
+def save_network(unit, network, enabled=True):
+    """Save the settings. The revision rises whenever the settings change, so a
+    board flashed later with new settings is not overruled by the old ones."""
+    if enabled:
+        check_network(network)
+    old = read_network_file(unit)
+    clean = {field: (int(network.get(field, 1883)) if field == "port" else str(network.get(field, "")))
+             for field in NETWORK_FIELDS}
+    changed = any(old.get(field) != clean[field] for field in NETWORK_FIELDS)
+    revision = int(old.get("revision", 0)) + (1 if changed or not old else 0)
+    document = {"enabled": bool(enabled), "revision": max(revision, 1), **clean}
+    path = network_path(unit)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    return document
+
+
+def c_string(text):
+    """A C string literal that holds any password safely."""
+    out = []
+    for byte in text.encode("utf-8"):
+        char = chr(byte)
+        if 32 <= byte < 127 and char not in '"\\?':
+            out.append(char)
+        else:
+            out.append(f"\\{byte:03o}")
+    return '"' + "".join(out) + '"'
+
 
 def unit_paths(unit):
     return UNITS_DIR / f"{unit}.json", UNITS_DIR / f"{unit}.key", UNITS_DIR / f"{unit}.flash-log.json"
@@ -210,11 +302,24 @@ def read_or_create_key(key_file):
 
 # --- Identity header -------------------------------------------------------------
 
-def write_identity_header(unit, slot, slot_count, key, profile_text, slot_name=None):
+def write_identity_header(unit, slot, slot_count, key, profile_text, slot_name=None, network=None):
     slot_name = slot_name or default_slot_name(unit, slot)
     if not SLOT_NAME.match(slot_name):
         raise FlashError(f"Slot name '{slot_name}' is not valid.")
     key_bytes = ", ".join(f"0x{byte:02X}" for byte in key)
+    network_lines = ""
+    if network:
+        check_network(network)
+        network_lines = (
+            "#define VIBSCOPE_UNIT_HAS_NETWORK 1\n"
+            f"#define VIBSCOPE_UNIT_NETWORK_REVISION {max(int(network.get('revision', 1)), 1)}U\n"
+            f"#define VIBSCOPE_UNIT_WIFI_SSID {c_string(network['ssid'])}\n"
+            f"#define VIBSCOPE_UNIT_WIFI_PASSWORD {c_string(network.get('password', ''))}\n"
+            f"#define VIBSCOPE_UNIT_WIFI_ENTERPRISE_USER {c_string(network.get('enterpriseUser', ''))}\n"
+            f"#define VIBSCOPE_UNIT_MQTT_BROKER {c_string(network['broker'])}\n"
+            f"#define VIBSCOPE_UNIT_MQTT_PORT {int(network.get('port', 1883))}\n"
+            f"#define VIBSCOPE_UNIT_MQTT_USER {c_string(network.get('mqttUser', ''))}\n"
+            f"#define VIBSCOPE_UNIT_MQTT_PASSWORD {c_string(network.get('mqttPassword', ''))}\n")
     IDENTITY_HEADER.write_text(
         "#pragma once\n"
         "// Generated by scripts/flash_unit.py for one slot of one unit.\n"
@@ -224,6 +329,7 @@ def write_identity_header(unit, slot, slot_count, key, profile_text, slot_name=N
         f"#define VIBSCOPE_UNIT_SLOT_COUNT {slot_count}\n"
         f'#define VIBSCOPE_UNIT_SLOT_NAME "{slot_name}"\n'
         f"#define VIBSCOPE_UNIT_KEY_BYTES {{{key_bytes}}}\n"
+        + network_lines +
         "#define VIBSCOPE_UNIT_HAS_PROFILE 1\n"
         "static const char VIBSCOPE_UNIT_PROFILE_JSON[] PROGMEM = R\"VSPROFILE(" + profile_text +
         ")VSPROFILE\";\n",
@@ -316,7 +422,7 @@ def flash_slot(args, unit, slot, slot_count, key, entry, log):
         else:
             print(f"Board currently runs '{running}', which matches the unit file.")
 
-    write_identity_header(unit, slot, slot_count, key, profile_text, slot_name)
+    write_identity_header(unit, slot, slot_count, key, profile_text, slot_name, args.network)
     command = find_platformio() + ["run", "-e", args.env, "-t", "upload", "--upload-port", args.port]
     print("Running: " + " ".join(command))
     returncode = upload(args.port, args.env)
@@ -369,6 +475,13 @@ def main():
         raise FlashError(f"{key_file.name} is missing. The other boards use the lost key, so flash "
                          "every slot again (leave out --slot); a new key will be made.")
     key = read_or_create_key(key_file)
+    args.network = load_network(args.unit)
+    if args.network:
+        print(f"Network from {args.unit}.network.json: WiFi '{args.network['ssid']}', "
+              f"MQTT {args.network['broker']}:{args.network.get('port', 1883)}. "
+              "The boards connect without the setup page.")
+    else:
+        print("No network settings for this unit: set WiFi and MQTT on one board's setup page after flashing.")
 
     log = json.loads(log_file.read_text(encoding="utf-8")) if log_file.exists() else []
     targets = [args.slot] if args.slot is not None else sorted(slots)
