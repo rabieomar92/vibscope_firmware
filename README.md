@@ -10,7 +10,11 @@ described in [RELEASE_ATHENA.md](RELEASE_ATHENA.md).
 
 ## Multi-channel units
 
-Flash every board of a unit with one command, moving the cable slot by slot:
+Double-click `Flash VibScope Unit.bat` to open the VibScope Unit Flasher.
+Type a unit name, pick a sensor profile for each slot, choose the COM port and
+press **Flash all slots**. The window asks you to move the cable for each slot.
+
+The same can be done from the command line, moving the cable slot by slot:
 
 ```sh
 python scripts/flash_unit.py --unit VS4-001 --port COM5 --profiles witmotion_wtvb01 bx2601a_wz01m witmotion_wtvb01 banner_qm30vt3

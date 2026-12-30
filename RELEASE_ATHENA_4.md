@@ -15,8 +15,19 @@ came back with the built-in WTVB01 profile.
 
 ### Flashing
 
-`scripts/flash_unit.py` flashes the boards of one unit through one COM port,
-slot by slot. The script asks you to move the cable for each slot.
+Double-click `Flash VibScope Unit.bat` in the project folder. It opens the
+VibScope Unit Flasher window (`scripts/flash_unit_gui.py`):
+
+1. Type a new unit name, or pick an existing unit from the list.
+2. Choose the sensor profile for each slot and press **Save unit**.
+3. Choose the COM port and press **Flash all slots**, or **Flash this slot**
+   for one board. The window asks you to move the cable for each slot.
+
+The launcher installs `pyserial` for the current user if it is missing; it
+lists the COM ports and reads a board's current profile.
+
+The same can be done from the command line with `scripts/flash_unit.py`,
+which keeps the same files:
 
 ```sh
 # First time: one profile per slot, in slot order.

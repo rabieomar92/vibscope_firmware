@@ -78,6 +78,62 @@ def load_profile(name):
     return document["profileKey"], text
 
 
+def list_profiles():
+    return sorted(p.stem for p in PROFILES_DIR.glob("*.json") if p.stem != "schema-v3")
+
+
+def list_units():
+    if not UNITS_DIR.is_dir():
+        return []
+    return sorted(p.stem for p in UNITS_DIR.glob("*.json") if not p.name.endswith(".flash-log.json"))
+
+
+def save_unit_file(unit, slots, customer=""):
+    """Write units/<unit>.json from {slot number: profile name}."""
+    if not UNIT_NAME.match(unit):
+        raise FlashError("Unit names may use letters, digits, '-' and '_' only (24 characters at most).")
+    numbers = sorted(slots)
+    if not numbers or numbers != list(range(1, len(numbers) + 1)) or len(numbers) > 8:
+        raise FlashError("A unit needs slots 1, 2, 3 ... with no gaps, 8 at most.")
+    for name in slots.values():
+        load_profile(name)
+    unit_file, _, _ = unit_paths(unit)
+    unit_file.parent.mkdir(parents=True, exist_ok=True)
+    document = {"unit": unit, "customer": customer,
+                "slots": {str(slot): slots[slot] for slot in numbers}}
+    unit_file.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+    return unit_file
+
+
+def read_customer(unit):
+    unit_file, _, _ = unit_paths(unit)
+    try:
+        return json.loads(unit_file.read_text(encoding="utf-8")).get("customer", "")
+    except (FileNotFoundError, json.JSONDecodeError):
+        return ""
+
+
+def append_flash_log(unit, entries):
+    _, _, log_file = unit_paths(unit)
+    log = json.loads(log_file.read_text(encoding="utf-8")) if log_file.exists() else []
+    log.extend(entries)
+    log_file.write_text(json.dumps(log, indent=2) + "\n", encoding="utf-8")
+
+
+def upload(port, env, on_line=None):
+    """Build and upload the firmware for the identity header now in place."""
+    command = find_platformio() + ["run", "-e", env, "-t", "upload", "--upload-port", port]
+    if on_line is None:
+        return subprocess.run(command, cwd=PROJECT).returncode
+    on_line("Running: " + " ".join(command))
+    process = subprocess.Popen(command, cwd=PROJECT, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, errors="replace",
+                               bufsize=1)
+    for line in process.stdout:
+        on_line(line.rstrip())
+    return process.wait()
+
+
 def create_unit_file(unit, profiles, unit_file):
     if not 1 <= len(profiles) <= 8:
         raise FlashError("--profiles needs one profile per slot, 1 to 8 slots.")
@@ -222,10 +278,10 @@ def flash_slot(args, unit, slot, slot_count, key, profile_name, log):
     write_identity_header(unit, slot, slot_count, key, profile_text)
     command = find_platformio() + ["run", "-e", args.env, "-t", "upload", "--upload-port", args.port]
     print("Running: " + " ".join(command))
-    result = subprocess.run(command, cwd=PROJECT)
+    returncode = upload(args.port, args.env)
     remove_identity_header()
-    if result.returncode != 0:
-        raise FlashError(f"Upload of slot {slot} failed (exit code {result.returncode}). "
+    if returncode != 0:
+        raise FlashError(f"Upload of slot {slot} failed (exit code {returncode}). "
                          "Check the cable and port, then run again with --slot "
                          f"{slot}.")
     serial_number = staged_serial() or "unknown"
