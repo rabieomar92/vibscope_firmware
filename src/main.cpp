@@ -178,7 +178,7 @@ const char         *FIRMWARE_VERSION           = "achilles_invert_diag";
 #elif defined(ACHILLES_INVERT)
 const char         *FIRMWARE_VERSION           = "achilles_invert";
 #else
-const char         *FIRMWARE_VERSION           = "Athena";
+const char         *FIRMWARE_VERSION           = "Athena-3";
 #endif
 const char         *BUILD_SERIAL_NUMBER        = IVSS_BUILD_SERIAL;
 const char         *SENSOR_MODEL_NAME          = ACTIVE_SENSOR_PROFILE.modelName;
@@ -233,12 +233,16 @@ const unsigned long RECOVERY_AP_RETRY_INTERVAL_MS    = 60000;
 const unsigned long MQTT_OUTAGE_AP_TRIGGER_MS        = 15000;
 const char         *NODE_SERVER_HEARTBEAT_TOPIC      = "ivss/server/heartbeat";
 const unsigned long SENSOR_LOG_INTERVAL_MS      = 1000;  // avoid Serial blocking the MQTT/sensor loop
-const unsigned long FAST_FRAME_RETRY_INTERVAL_MS = 30000; // retry optimized bulk read after split-read fallback
+const unsigned long FAST_FRAME_RETRY_INTERVAL_MS = 10000; // retry optimized bulk read after split-read fallback
 const uint8_t       FAST_FRAME_FAILURES_BEFORE_FALLBACK = 3;
 const unsigned long MODBUS_MIN_INTER_REQUEST_GAP_MS = 5;  // Modbus RTU quiet time between complete transactions
 const unsigned long MODBUS_FAILURE_BACKOFF_MS    = 250;   // bounded pause after a failed request before retrying
 const unsigned long MODBUS_POST_FAIL_DRAIN_MS    = 30;    // absorb a late response before the next transaction
 const uint8_t       MODBUS_FAILURES_BEFORE_RECOVERY = 10;
+// [Athena-3] One bad frame is normal on a long RS485 line. Retry it once
+// at once, and slow polling only after several complete acquisitions fail.
+const uint8_t       MODBUS_TRANSIENT_RETRIES = 1;
+const uint8_t       SENSOR_FAILED_ACQUISITIONS_BEFORE_SLOW_POLL = 3;
 const unsigned long MODBUS_RECOVERY_PAUSE_MS     = 7000;  // stop polling, restart UART, then retry
 // Uploaded profiles without a working bulk read can require several Modbus
 // transactions for one sample. Limit that transaction budget so a profile
@@ -414,6 +418,11 @@ uint32_t      modbusEchoCount     = 0;
 uint32_t      modbusNoiseByteCount = 0;
 uint32_t      modbusSuccessCount  = 0;
 uint8_t       consecutiveModbusFailures = 0;
+uint8_t       consecutiveFailedAcquisitions = 0;
+bool          modbusLastFailureTransient = false;
+bool          modbusImmediateRetry = false;
+uint32_t      modbusRetryCount    = 0;
+uint32_t      modbusRetryRecoveredCount = 0;
 unsigned long lastModbusFailureMs = 0;
 unsigned long lastModbusSuccessMs = 0;
 unsigned long modbusRecoveryStartedMs = 0;
@@ -3674,6 +3683,9 @@ void handleStatus() {
   json += "\"timeoutCount\":" + String(modbusTimeoutCount) + ",";
   json += "\"crcFailureCount\":" + String(modbusCrcFailCount) + ",";
   json += "\"echoCount\":" + String(modbusEchoCount) + ",";
+  json += "\"retryCount\":" + String(modbusRetryCount) + ",";
+  json += "\"retryRecoveredCount\":" + String(modbusRetryRecoveredCount) + ",";
+  json += "\"consecutiveFailedAcquisitions\":" + String(consecutiveFailedAcquisitions) + ",";
   json += "\"discardedNoiseBytes\":" + String(modbusNoiseByteCount) + ",";
   json += "\"lastError\":\"" + jsonEscape(String(lastModbusErrorReason)) + "\"";
   appendSensorRxTraceStatus(json);
@@ -3964,7 +3976,7 @@ bool readModbusRegisters(uint16_t startReg, uint16_t count, uint8_t *data,
     sensorReadFunction, startReg, count, data, dataLen, label);
 }
 
-bool readModbusRegistersFunction(uint8_t readFunction, uint16_t startReg,
+bool readModbusRegistersFunctionOnce(uint8_t readFunction, uint16_t startReg,
                                  uint16_t count, uint8_t *data,
                                  size_t dataLen, const char *label) {
 #if defined(ACHILLES_INVERT_DIAGNOSTIC)
@@ -3977,7 +3989,11 @@ bool readModbusRegistersFunction(uint8_t readFunction, uint16_t startReg,
   if (modbusRecoveryActive()) {
     return false;
   }
-  if (lastModbusFailureMs > 0 && now - lastModbusFailureMs < MODBUS_FAILURE_BACKOFF_MS) {
+  const bool failureInThisAcquisition =
+    lastSensorPollStartMs == 0 ||
+    (int32_t)(lastModbusFailureMs - lastSensorPollStartMs) >= 0;
+  if (!modbusImmediateRetry && failureInThisAcquisition &&
+      lastModbusFailureMs > 0 && now - lastModbusFailureMs < MODBUS_FAILURE_BACKOFF_MS) {
     return false;
   }
 
@@ -4114,6 +4130,7 @@ bool readModbusRegistersFunction(uint8_t readFunction, uint16_t startReg,
   }
 
   saturatingAdd(modbusFailCount);
+  modbusLastFailureTransient = true;
   if (!sawAnyBytes) {
     saturatingAdd(modbusTimeoutCount);
     logModbusError(label, "timeout waiting for response", startReg);
@@ -4129,6 +4146,32 @@ bool readModbusRegistersFunction(uint8_t readFunction, uint16_t startReg,
   }
   flushModbusRx(MODBUS_POST_FAIL_DRAIN_MS);
   lastModbusRequestEndMs = millis();
+  return false;
+}
+
+bool readModbusRegistersFunction(uint8_t readFunction, uint16_t startReg,
+                                 uint16_t count, uint8_t *data,
+                                 size_t dataLen, const char *label) {
+  // [Athena-3] Retry a timeout or corrupted frame once before the failure can
+  // count toward slow polling. Every attempt still updates the counters.
+  modbusLastFailureTransient = false;
+  if (readModbusRegistersFunctionOnce(
+        readFunction, startReg, count, data, dataLen, label)) {
+    return true;
+  }
+  for (uint8_t attempt = 0; attempt < MODBUS_TRANSIENT_RETRIES; attempt++) {
+    if (!modbusLastFailureTransient || modbusRecoveryActive()) return false;
+    saturatingAdd(modbusRetryCount);
+    modbusLastFailureTransient = false;
+    modbusImmediateRetry = true;
+    const bool ok = readModbusRegistersFunctionOnce(
+      readFunction, startReg, count, data, dataLen, label);
+    modbusImmediateRetry = false;
+    if (ok) {
+      saturatingAdd(modbusRetryRecoveredCount);
+      return true;
+    }
+  }
   return false;
 }
 
@@ -4925,6 +4968,12 @@ void publishData() {
   }
 
   lastSensorAcquisitionOk = ok;
+  // [Athena-3] Count complete failed acquisitions; one is not a sensor fault.
+  if (ok) {
+    consecutiveFailedAcquisitions = 0;
+  } else if (consecutiveFailedAcquisitions < UINT8_MAX) {
+    consecutiveFailedAcquisitions++;
+  }
   if (!ok) {
     if (sensorReadFailCount < UINT8_MAX) sensorReadFailCount++;
     if (sensorReadFailCount >= 10) {
@@ -5689,6 +5738,7 @@ void loop() {
     waveWriteIndex = 0;
     waveSamplesStored = 0;
     consecutiveModbusFailures = 0;
+    consecutiveFailedAcquisitions = 0;
     lastModbusFailureMs = 0;
     modbusRecoveryPending = false;
     sensorPowerCycleAttempted = false;
@@ -5829,7 +5879,8 @@ void loop() {
     profileSafeIntervalMs =
       max(profileSafeIntervalMs, OFFLINE_SENSOR_INTERVAL_MS);
   }
-  if (consecutiveModbusFailures > 0 || modbusRecoveryActive()) {
+  if (consecutiveFailedAcquisitions >= SENSOR_FAILED_ACQUISITIONS_BEFORE_SLOW_POLL ||
+      modbusRecoveryActive()) {
     // A healthy network must not cause a disconnected/faulty sensor to produce
     // 10 Hz UART attempts and multi-kilobyte invalid MQTT payloads. One valid
     // Modbus response clears the failure counter and restores fast cadence.

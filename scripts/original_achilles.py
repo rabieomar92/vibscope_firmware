@@ -1,4 +1,4 @@
-"""Build Athena from the verified Achilles base without changing the archive."""
+"""Build Athena-3 from the verified Achilles base without changing the archive."""
 Import("env")
 
 import hashlib
@@ -67,6 +67,11 @@ led_overlay = runpy.run_path(str(project / "scripts" / "status_led_overlay.py"))
 source = led_overlay["apply_status_led"](source)
 live_overlay = runpy.run_path(str(project / "scripts" / "live_status_overlay.py"))
 source = live_overlay["apply_live_status"](source)
+# Athena-3: retry transient Modbus failures and slow polling only after repeated
+# failed acquisitions. The same overlay produced the maintained src/main.cpp.
+modbus_overlay = runpy.run_path(str(project / "scripts" / "modbus_retry_overlay.py"))
+source = modbus_overlay["apply_modbus_retry"](source)
+source = modbus_overlay["apply_version"](source)
 staged_main.write_text(source, encoding="utf-8")
 
 # Keep the original embedded asset name used by the firmware's linker symbols.
@@ -81,4 +86,4 @@ try:
     env.SConscript(str(stage / "scripts" / "generate_serial.py"), exports="env")
 finally:
     env.Replace(PROJECT_DIR=str(project))
-print("[Athena] Building verified Achilles base with current wiring, LED timer, RX trace and live status")
+print("[Athena-3] Building verified Achilles base with current wiring, LED timer, RX trace, live status and Modbus retry policy")

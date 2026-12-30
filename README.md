@@ -1,9 +1,10 @@
-# Athena - IVSS ESP32 firmware
+# Athena-3 - IVSS ESP32 firmware
 
-Athena is the saved IVSS Controller firmware for ESP32-WROOM and the Waveshare
-TTL TO RS485 (C) converter. The default PlatformIO environment is `athena` and
-the firmware identifies itself as `Athena`. See [RELEASE_ATHENA.md](RELEASE_ATHENA.md)
-for the 26 October 2026 snapshot and verification details.
+Athena-3 is the current IVSS Controller firmware for ESP32-WROOM and the Waveshare
+TTL TO RS485 (C) converter. The default PlatformIO environment is `athena-3` and
+the firmware identifies itself as `Athena-3`. It adds a Modbus retry policy to
+Athena; see [RELEASE_ATHENA_3.md](RELEASE_ATHENA_3.md). The earlier 26 October
+2026 snapshot is described in [RELEASE_ATHENA.md](RELEASE_ATHENA.md).
 
 ## Hardware
 
@@ -24,7 +25,7 @@ portal is at `http://192.168.4.1` while connected to the device's setup Wi-Fi.
 Install PlatformIO Core, clone the repository, then run from this directory:
 
 ```sh
-pio run -e athena
+pio run -e athena-3
 ```
 
 The board platform and libraries are pinned in `platformio.ini`. The production
@@ -38,13 +39,13 @@ the maintained source and can be built with `pio run -e achilles_current`.
 To program a device, select its actual serial port:
 
 ```sh
-pio run -e athena -t upload --upload-port COM5
+pio run -e athena-3 -t upload --upload-port COM5
 ```
 
 The upload hooks **erase the full flash and allocate a new serial**. Saved
 Wi-Fi/MQTT settings and uploaded sensor profiles must then be configured again.
-Ordinary builds reuse the existing build identity. The legacy `achilles` and
-`esp32dev` environment names remain available. The `achilles_invert*` targets
+Ordinary builds reuse the existing build identity. The `athena`, `achilles` and
+`esp32dev` environment names remain available and build the same firmware. The `achilles_invert*` targets
 are for older GPIO1/GPIO3 wiring and are not the GPIO17/GPIO16 production build.
 
 ## Sensor profiles and MQTT
@@ -59,10 +60,12 @@ Configure Wi-Fi and broker credentials on the device. Firmware publishes to
 `sensors/<device-id>/measurements` and subscribes to `ivss/server/heartbeat`.
 The IVSS Node.js dashboard must publish live heartbeats on that broker; the
 firmware timeout is 45 seconds. Broker connectivity alone does not mean the
-dashboard or physical sensor is healthy. A missing server heartbeat or sensor
-fault slows normal polling to at least 2 seconds; Modbus recovery can add pauses.
+dashboard or physical sensor is healthy. A missing server heartbeat slows normal
+polling to at least 2 seconds. A failed Modbus transaction is retried once at
+once, and the 2 second fault cadence starts only after 3 acquisitions fail in a
+row. Modbus recovery can add pauses.
 
-`/status` reports sensor success/failure counters, the last Modbus error, bounded
+`/status` reports sensor success/failure and retry counters, the last Modbus error, bounded
 raw RX traces, current network health, and the independently timed GPIO25 LED.
 
 ## Status LED

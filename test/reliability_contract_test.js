@@ -60,7 +60,7 @@ for (let i = 0; i < 20; i++) {
 }
 assert.equal(simulatedWifiRetry, wifiRetryMaximum);
 
-assert.match(source, /FIRMWARE_VERSION\s*=\s*"Athena"/);
+assert.match(source, /FIRMWARE_VERSION\s*=\s*"Athena-3"/);
 assert.match(source, /millis\(\) - modbusRecoveryStartedMs/);
 assert.doesNotMatch(source, /return\s+millis\(\)\s*<\s*modbusRecovery/);
 assert.doesNotMatch(source, /eng\.freqX\s*=\s*eng\.freqY\s*=\s*eng\.freqZ\s*=\s*0/);
@@ -165,7 +165,19 @@ assert.match(source, /WiFi\.mode\(setupApStarted \? WIFI_AP_STA : WIFI_STA\)/);
 assert.match(source, /LOOP_IDLE_DELAY_MS\s*=\s*10/);
 assert.match(source, /OFFLINE_SENSOR_INTERVAL_MS\s*=\s*2000/);
 assert.match(source, /SENSOR_FAULT_INTERVAL_MS\s*=\s*2000/);
-assert.match(source, /consecutiveModbusFailures\s*>\s*0\s*\|\|\s*modbusRecoveryActive\(\)/);
+// Athena-3: one bad frame must not slow polling. The 2 s fault cadence starts
+// only after repeated complete acquisitions fail, and transient transaction
+// failures are retried once at once.
+assert.doesNotMatch(source, /consecutiveModbusFailures\s*>\s*0\s*\|\|\s*modbusRecoveryActive\(\)/);
+assert.match(source, /consecutiveFailedAcquisitions\s*>=\s*SENSOR_FAILED_ACQUISITIONS_BEFORE_SLOW_POLL\s*\|\|\s*modbusRecoveryActive\(\)/);
+assert.match(source, /SENSOR_FAILED_ACQUISITIONS_BEFORE_SLOW_POLL\s*=\s*3/);
+assert.match(source, /MODBUS_TRANSIENT_RETRIES\s*=\s*1/);
+assert.match(source, /FAST_FRAME_RETRY_INTERVAL_MS\s*=\s*10000/);
+assert.match(source, /bool readModbusRegistersFunctionOnce\(/);
+assert.match(source, /modbusLastFailureTransient = true;\s*if \(!sawAnyBytes\)/);
+assert.match(source, /if \(!modbusLastFailureTransient \|\| modbusRecoveryActive\(\)\) return false;/);
+assert.match(source, /!modbusImmediateRetry && failureInThisAcquisition/);
+assert.match(source, /"retryRecoveredCount/);
 assert.match(source, /staSettingsApplyPending/);
 assert.match(source, /beginStaConnection\("saved settings"\)/);
 const setupStart = source.indexOf("void setup() {");
