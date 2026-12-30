@@ -41,25 +41,30 @@ def list_ports():
 class SlotRow:
     def __init__(self, app, parent, slot):
         self.slot = slot
+        self.name = tk.StringVar()
         self.profile = tk.StringVar()
         self.status = tk.StringVar(value="not flashed")
         self.serial = tk.StringVar(value="")
         self.label = ttk.Label(parent, text=f"Slot {slot}", width=7)
+        self.name_entry = ttk.Entry(parent, textvariable=self.name, width=22)
+        self.name_entry.bind("<KeyRelease>", lambda _event: app.mark_changed())
         self.combo = ttk.Combobox(parent, textvariable=self.profile, state="readonly",
-                                  values=fu.list_profiles(), width=30)
+                                  values=fu.list_profiles(), width=26)
         self.combo.bind("<<ComboboxSelected>>", lambda _event: app.mark_changed())
-        self.status_label = ttk.Label(parent, textvariable=self.status, width=22)
+        self.status_label = ttk.Label(parent, textvariable=self.status, width=18)
         self.serial_label = ttk.Label(parent, textvariable=self.serial, width=24)
         self.button = ttk.Button(parent, text="Flash this slot", command=lambda: app.start_flash([slot]))
         row = slot
         self.label.grid(row=row, column=0, sticky="w", padx=4, pady=2)
-        self.combo.grid(row=row, column=1, sticky="w", padx=4, pady=2)
-        self.status_label.grid(row=row, column=2, sticky="w", padx=4)
-        self.serial_label.grid(row=row, column=3, sticky="w", padx=4)
-        self.button.grid(row=row, column=4, sticky="e", padx=4)
+        self.name_entry.grid(row=row, column=1, sticky="w", padx=4, pady=2)
+        self.combo.grid(row=row, column=2, sticky="w", padx=4, pady=2)
+        self.status_label.grid(row=row, column=3, sticky="w", padx=4)
+        self.serial_label.grid(row=row, column=4, sticky="w", padx=4)
+        self.button.grid(row=row, column=5, sticky="e", padx=4)
 
     def destroy(self):
-        for widget in (self.label, self.combo, self.status_label, self.serial_label, self.button):
+        for widget in (self.label, self.name_entry, self.combo, self.status_label,
+                       self.serial_label, self.button):
             widget.destroy()
 
 
@@ -67,7 +72,8 @@ class FlasherApp:
     def __init__(self, root):
         self.root = root
         root.title("VibScope Unit Flasher - Athena-4")
-        root.minsize(900, 560)
+        root.minsize(1060, 600)
+        self.names_unit = ""
         self.events = queue.Queue()
         self.rows = []
         self.busy = False
@@ -105,7 +111,7 @@ class FlasherApp:
         self.unit_combo = ttk.Combobox(top, textvariable=self.unit, width=22)
         self.unit_combo.grid(row=0, column=1, sticky="w", **pad)
         self.unit_combo.bind("<<ComboboxSelected>>", lambda _event: self.load_unit())
-        self.unit_combo.bind("<KeyRelease>", lambda _event: self.update_key_status())
+        self.unit_combo.bind("<KeyRelease>", lambda _event: self.unit_name_typed())
         self.unit_combo.bind("<Return>", lambda _event: self.load_unit())
         ttk.Button(top, text="Open", command=self.load_unit).grid(row=0, column=2, **pad)
         ttk.Label(top, text="Customer").grid(row=0, column=3, sticky="w", **pad)
@@ -117,13 +123,17 @@ class FlasherApp:
         ttk.Label(top, text="Type a new name to start a new unit. Existing units are in the list.",
                   foreground="#555").grid(row=2, column=0, columnspan=5, sticky="w", padx=6, pady=(0, 4))
 
-        slots = ttk.LabelFrame(self.root, text="2. Sensor profile for each slot")
+        slots = ttk.LabelFrame(self.root, text="2. Name and sensor profile for each slot")
         slots.pack(fill="x", **pad)
         self.slot_frame = ttk.Frame(slots)
         self.slot_frame.pack(fill="x", padx=4, pady=4)
-        for column, title in enumerate(("", "Sensor profile", "Status", "Serial", "")):
+        for column, title in enumerate(("", "Name (setup WiFi name)", "Sensor profile", "Status",
+                                         "Serial", "")):
             ttk.Label(self.slot_frame, text=title, font=("TkDefaultFont", 9, "bold")).grid(
                 row=0, column=column, sticky="w", padx=4)
+        ttk.Label(slots, foreground="#555",
+                  text="Each board shows its name in the phone's WiFi list and on the dashboard. "
+                       "Names follow the unit name until you change them.").pack(anchor="w", padx=8)
         buttons = ttk.Frame(slots)
         buttons.pack(fill="x", padx=4, pady=(0, 6))
         self.add_button = ttk.Button(buttons, text="+ Add slot", command=self.add_slot)
@@ -175,20 +185,34 @@ class FlasherApp:
         value = self.port.get().strip()
         return value.split()[0] if value else ""
 
-    def set_rows(self, profiles):
+    def set_rows(self, entries):
+        """entries: list of (profile, name) in slot order."""
         for row in self.rows:
             row.destroy()
         self.rows = []
-        for slot, profile in enumerate(profiles, start=1):
+        for slot, (profile, name) in enumerate(entries, start=1):
             row = SlotRow(self, self.slot_frame, slot)
             row.profile.set(profile)
+            row.name.set(name)
             self.rows.append(row)
+        self.names_unit = self.unit_name()
         self.update_buttons()
+
+    def unit_name_typed(self):
+        # Slot names that still follow the old unit name follow the new one.
+        new_unit = self.unit_name()
+        for row in self.rows:
+            current = row.name.get().strip()
+            if not current or current == fu.default_slot_name(self.names_unit, row.slot):
+                row.name.set(fu.default_slot_name(new_unit, row.slot))
+        self.names_unit = new_unit
+        self.update_key_status()
 
     def new_unit_rows(self, count):
         profiles = fu.list_profiles()
         default = "witmotion_wtvb01" if "witmotion_wtvb01" in profiles else (profiles[0] if profiles else "")
-        self.set_rows([default] * count)
+        unit = self.unit_name()
+        self.set_rows([(default, fu.default_slot_name(unit, slot)) for slot in range(1, count + 1)])
         self.customer.set("")
         self.unsaved = True
         self.update_key_status()
@@ -207,7 +231,7 @@ class FlasherApp:
         except (fu.FlashError, ValueError) as error:
             messagebox.showerror("Unit file", str(error))
             return
-        self.set_rows([slots[slot] for slot in sorted(slots)])
+        self.set_rows([(slots[slot]["profile"], slots[slot]["name"]) for slot in sorted(slots)])
         self.customer.set(fu.read_customer(unit))
         try:
             import json
@@ -243,6 +267,7 @@ class FlasherApp:
             return
         row = SlotRow(self, self.slot_frame, len(self.rows) + 1)
         row.profile.set(self.rows[-1].profile.get() if self.rows else "")
+        row.name.set(fu.default_slot_name(self.unit_name(), row.slot))
         self.rows.append(row)
         self.mark_changed()
         self.update_buttons()
@@ -256,8 +281,9 @@ class FlasherApp:
 
     def save_unit(self, quiet=False):
         unit = self.unit_name()
-        slots = {row.slot: row.profile.get() for row in self.rows}
-        if any(not profile for profile in slots.values()):
+        slots = {row.slot: {"profile": row.profile.get(), "name": row.name.get().strip()}
+                 for row in self.rows}
+        if any(not entry["profile"] for entry in slots.values()):
             messagebox.showerror("Save unit", "Choose a sensor profile for every slot.")
             return False
         try:
@@ -319,7 +345,8 @@ class FlasherApp:
         answer = messagebox.askyesnocancel(
             f"Slot {slot}",
             f"Connect the cable to slot {slot} of {self.unit_name()} "
-            f"({self.port_device()}).\n\nProfile: {row.profile.get()}\n\n"
+            f"({self.port_device()}).\n\nName: {row.name.get().strip()}\n"
+            f"Profile: {row.profile.get()}\n\n"
             "Yes = flash this slot\nNo = skip it\nCancel = stop")
         if answer is None:
             self.finish()
@@ -330,10 +357,11 @@ class FlasherApp:
             self.root.after(50, self.next_slot)
             return
         row.status.set("checking..." if self.check_profile.get() else "flashing...")
-        worker = threading.Thread(target=self.flash_worker, args=(slot, row.profile.get()), daemon=True)
+        worker = threading.Thread(target=self.flash_worker,
+                                  args=(slot, row.profile.get(), row.name.get().strip()), daemon=True)
         worker.start()
 
-    def flash_worker(self, slot, profile_name):
+    def flash_worker(self, slot, profile_name, slot_name):
         port = self.port_device()
         unit = self.unit_name()
         try:
@@ -353,7 +381,7 @@ class FlasherApp:
                 else:
                     self.events.put(("log", f"Slot {slot}: board already runs '{running}'."))
             self.events.put(("status", slot, "flashing... (about 1 minute)"))
-            fu.write_identity_header(unit, slot, len(self.rows), self.key, profile_text)
+            fu.write_identity_header(unit, slot, len(self.rows), self.key, profile_text, slot_name)
             try:
                 code = fu.upload(port, "athena-4", lambda line: self.events.put(("log", line)))
             finally:
@@ -362,7 +390,8 @@ class FlasherApp:
                 self.events.put(("slot_done", slot, False, f"FAILED (exit {code})", ""))
                 return
             serial_number = fu.staged_serial() or "unknown"
-            fu.append_flash_log(unit, [{"slot": slot, "serial": serial_number, "profile": profile_key,
+            fu.append_flash_log(unit, [{"slot": slot, "name": slot_name, "serial": serial_number,
+                                        "profile": profile_key,
                                         "flashedAt": datetime.now().isoformat(timespec="seconds"),
                                         "env": "athena-4"}])
             self.events.put(("slot_done", slot, True, "flashed", serial_number))
@@ -427,6 +456,7 @@ class FlasherApp:
         for row in self.rows:
             row.button.configure(state=state)
             row.combo.configure(state="disabled" if busy else "readonly")
+            row.name_entry.configure(state=state)
         for widget in (self.flash_all_button, self.save_button, self.unit_combo, self.port_combo):
             widget.configure(state=state)
         self.stop_button.configure(state="normal" if busy else "disabled")

@@ -39,6 +39,12 @@
 
 #if defined(VIBSCOPE_UNIT_SLOT) && defined(VIBSCOPE_UNIT_KEY_BYTES)
 #define VIBSCOPE_UNIT_SYNC 1
+#if !defined(VIBSCOPE_UNIT_SLOT_NAME)
+// Units flashed before slot names existed: "<unit>-CH<slot>".
+#define VIBSCOPE_UNIT_STRINGIFY2(x) #x
+#define VIBSCOPE_UNIT_STRINGIFY(x) VIBSCOPE_UNIT_STRINGIFY2(x)
+#define VIBSCOPE_UNIT_SLOT_NAME VIBSCOPE_UNIT_ID "-CH" VIBSCOPE_UNIT_STRINGIFY(VIBSCOPE_UNIT_SLOT)
+#endif
 #else
 #define VIBSCOPE_UNIT_SYNC 0
 #endif
@@ -373,6 +379,8 @@ unitsync::Beacon ownBeacon() {
   copyText(beacon.profile, sizeof(beacon.profile),
            String(ACTIVE_SENSOR_PROFILE.profileKey));
   copyText(beacon.firmware, sizeof(beacon.firmware), String(FIRMWARE_VERSION));
+  // The name a technician sees in the phone's WiFi list for this board.
+  copyText(beacon.name, sizeof(beacon.name), setupApSsid);
   return beacon;
 }
 
@@ -696,6 +704,17 @@ bool unitSyncLoadFactoryProfile(ModbusSensorProfile &profile) {
 #endif
 }
 
+// Factory names for a freshly flashed board: the setup AP name and the
+// identification name published to the dashboard. Both stay editable on the
+// board's setup page; a saved custom value is kept until the next flash.
+String unitSyncDefaultApSsid() {
+  return String(VIBSCOPE_UNIT_SLOT_NAME);
+}
+
+String unitSyncDefaultName() {
+  return String(VIBSCOPE_UNIT_SLOT_NAME);
+}
+
 void appendUnitSyncStatus(String &json, unsigned long now) {
   using namespace unitsync_device;
   json += ",\"unit\":{\"enabled\":true,\"id\":\"" + jsonEscape(VIBSCOPE_UNIT_ID) + "\",";
@@ -733,6 +752,7 @@ void appendUnitSyncStatus(String &json, unsigned long now) {
             ",\"seen\":" + String(seen ? "true" : "false");
     if (seen) {
       json += ",\"ageMs\":" + String(ageMs);
+      json += ",\"name\":\"" + jsonEscape(String(beacon.name)) + "\"";
       json += ",\"serial\":\"" + jsonEscape(String(beacon.serial)) + "\"";
       json += ",\"profile\":\"" + jsonEscape(String(beacon.profile)) + "\"";
       json += ",\"firmware\":\"" + jsonEscape(String(beacon.firmware)) + "\"";
@@ -755,6 +775,8 @@ void unitSyncBegin() {}
 void unitSyncService() {}
 void unitSyncLocalNetworkSaved(bool) {}
 String unitSyncSaveMessage(bool) { return ""; }
+String unitSyncDefaultApSsid() { return deviceId; }
+String unitSyncDefaultName() { return ""; }
 bool unitSyncLoadFactoryProfile(ModbusSensorProfile &) { return false; }
 void appendUnitSyncStatus(String &json, unsigned long) {
   json += ",\"unit\":{\"enabled\":false}";

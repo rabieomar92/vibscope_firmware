@@ -16,7 +16,7 @@
 namespace unitsync {
 
 constexpr uint16_t MAGIC = 0x5653;  // "VS"
-constexpr uint8_t PROTOCOL = 1;
+constexpr uint8_t PROTOCOL = 2;  // 2: beacon carries the slot name
 constexpr uint8_t TYPE_BEACON = 1;
 constexpr uint8_t TYPE_CONFIG = 2;
 
@@ -285,6 +285,7 @@ struct Beacon {
   char serial[25];
   char profile[33];
   char firmware[17];
+  char name[33];  // slot name, also the board's setup AP name
 };
 
 inline size_t encodeBeacon(const Beacon &beacon, uint8_t *out,
@@ -300,6 +301,7 @@ inline size_t encodeBeacon(const Beacon &beacon, uint8_t *out,
   writer.text(beacon.serial, 24);
   writer.text(beacon.profile, 32);
   writer.text(beacon.firmware, 16);
+  writer.text(beacon.name, 32);
   return writer.finish();
 }
 
@@ -316,6 +318,7 @@ inline bool decodeBeacon(const uint8_t *in, size_t length, Beacon &beacon) {
   reader.text(beacon.serial, sizeof(beacon.serial));
   reader.text(beacon.profile, sizeof(beacon.profile));
   reader.text(beacon.firmware, sizeof(beacon.firmware));
+  reader.text(beacon.name, sizeof(beacon.name));
   return reader.ok() && beacon.slot >= 1 && beacon.slotCount >= 1 &&
          beacon.slot <= beacon.slotCount && beacon.slotCount <= 8;
 }

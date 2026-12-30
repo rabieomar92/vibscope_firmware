@@ -15,6 +15,11 @@ Later, all slots again (reads the unit file):
 Re-flash one board only:
     python scripts/flash_unit.py --unit VS4-001 --port COM5 --slot 3
 
+Each slot has a name, by default <UNIT>-CH<slot> (VS4-001-CH1). A board shows
+it as its setup WiFi name and as its name on the dashboard. Give your own
+names with --names when creating a unit, or edit the unit file. The window
+(Flash VibScope Unit.bat) does all of this with buttons.
+
 Keep the units/ folder backed up and out of git. If a unit's .key file is
 lost, a re-flashed board can no longer join the other boards of that unit and
 all of them must be flashed again with a new key.
@@ -40,6 +45,8 @@ STAGED_BUILD_IDENTITY = PROJECT / ".pio" / "original-achilles" / "include" / "bu
 DEFAULT_ENV = "athena-4"
 PROFILE_MAX_BYTES = 12288  # SENSOR_PROFILE_UPLOAD_MAX_BYTES in the firmware
 UNIT_NAME = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+# A slot name becomes the board's setup WiFi name (SSID): 1-32 characters.
+SLOT_NAME = re.compile(r"^[A-Za-z0-9_.-](?:[A-Za-z0-9 _.-]{0,30}[A-Za-z0-9_.-])?$")
 RAW_DELIMITER = ")VSPROFILE\""
 
 
@@ -88,19 +95,37 @@ def list_units():
     return sorted(p.stem for p in UNITS_DIR.glob("*.json") if not p.name.endswith(".flash-log.json"))
 
 
+def default_slot_name(unit, slot):
+    return f"{unit}-CH{slot}"
+
+
+def check_slot_names(unit, slots):
+    seen = set()
+    for slot, entry in slots.items():
+        name = entry["name"]
+        if not SLOT_NAME.match(name):
+            raise FlashError(f"Slot {slot} name '{name}' is not valid. Use 1-32 letters, digits, "
+                             "spaces, '-', '_' or '.', with no space at either end.")
+        if name.lower() in seen:
+            raise FlashError(f"Two slots are named '{name}'. Each board needs its own name.")
+        seen.add(name.lower())
+
+
 def save_unit_file(unit, slots, customer=""):
-    """Write units/<unit>.json from {slot number: profile name}."""
+    """Write units/<unit>.json from {slot: {"profile": ..., "name": ...}}."""
     if not UNIT_NAME.match(unit):
         raise FlashError("Unit names may use letters, digits, '-' and '_' only (24 characters at most).")
     numbers = sorted(slots)
     if not numbers or numbers != list(range(1, len(numbers) + 1)) or len(numbers) > 8:
         raise FlashError("A unit needs slots 1, 2, 3 ... with no gaps, 8 at most.")
-    for name in slots.values():
-        load_profile(name)
+    for entry in slots.values():
+        load_profile(entry["profile"])
+    check_slot_names(unit, slots)
     unit_file, _, _ = unit_paths(unit)
     unit_file.parent.mkdir(parents=True, exist_ok=True)
     document = {"unit": unit, "customer": customer,
-                "slots": {str(slot): slots[slot] for slot in numbers}}
+                "slots": {str(slot): {"name": slots[slot]["name"], "profile": slots[slot]["profile"]}
+                          for slot in numbers}}
     unit_file.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     return unit_file
 
@@ -134,17 +159,17 @@ def upload(port, env, on_line=None):
     return process.wait()
 
 
-def create_unit_file(unit, profiles, unit_file):
+def create_unit_file(unit, profiles, unit_file, names=None):
     if not 1 <= len(profiles) <= 8:
         raise FlashError("--profiles needs one profile per slot, 1 to 8 slots.")
+    if names and len(names) != len(profiles):
+        raise FlashError("--names needs one name per slot, the same number as --profiles.")
     slots = {}
     for index, name in enumerate(profiles, start=1):
         profile_name, _ = profile_path(name)
-        load_profile(profile_name)
-        slots[str(index)] = profile_name
-    unit_file.parent.mkdir(parents=True, exist_ok=True)
-    unit_file.write_text(json.dumps({"unit": unit, "customer": "", "slots": slots}, indent=2) + "\n",
-                         encoding="utf-8")
+        slot_name = names[index - 1] if names else default_slot_name(unit, index)
+        slots[index] = {"profile": profile_name, "name": slot_name}
+    save_unit_file(unit, slots)
     print(f"Created {unit_file.relative_to(PROJECT)} with {len(slots)} slots.")
 
 
@@ -156,7 +181,18 @@ def read_unit_file(unit_file):
     numbers = sorted(int(key) for key in slots)
     if numbers != list(range(1, len(numbers) + 1)) or len(numbers) > 8:
         raise FlashError(f"{unit_file.name}: slots must be numbered 1, 2, 3 ... with no gaps (8 at most).")
-    return {int(key): value for key, value in slots.items()}
+    unit = unit_file.stem
+    result = {}
+    for key, value in slots.items():
+        slot = int(key)
+        if isinstance(value, str):  # older unit files: profile only
+            value = {"profile": value}
+        if not isinstance(value, dict) or not value.get("profile"):
+            raise FlashError(f"{unit_file.name}: slot {slot} needs a profile.")
+        result[slot] = {"profile": value["profile"],
+                        "name": (value.get("name") or default_slot_name(unit, slot)).strip()}
+    check_slot_names(unit, result)
+    return result
 
 
 def read_or_create_key(key_file):
@@ -174,7 +210,10 @@ def read_or_create_key(key_file):
 
 # --- Identity header -------------------------------------------------------------
 
-def write_identity_header(unit, slot, slot_count, key, profile_text):
+def write_identity_header(unit, slot, slot_count, key, profile_text, slot_name=None):
+    slot_name = slot_name or default_slot_name(unit, slot)
+    if not SLOT_NAME.match(slot_name):
+        raise FlashError(f"Slot name '{slot_name}' is not valid.")
     key_bytes = ", ".join(f"0x{byte:02X}" for byte in key)
     IDENTITY_HEADER.write_text(
         "#pragma once\n"
@@ -183,6 +222,7 @@ def write_identity_header(unit, slot, slot_count, key, profile_text):
         f'#define VIBSCOPE_UNIT_ID "{unit}"\n'
         f"#define VIBSCOPE_UNIT_SLOT {slot}\n"
         f"#define VIBSCOPE_UNIT_SLOT_COUNT {slot_count}\n"
+        f'#define VIBSCOPE_UNIT_SLOT_NAME "{slot_name}"\n'
         f"#define VIBSCOPE_UNIT_KEY_BYTES {{{key_bytes}}}\n"
         "#define VIBSCOPE_UNIT_HAS_PROFILE 1\n"
         "static const char VIBSCOPE_UNIT_PROFILE_JSON[] PROGMEM = R\"VSPROFILE(" + profile_text +
@@ -250,10 +290,11 @@ def ask(prompt):
         return "q"
 
 
-def flash_slot(args, unit, slot, slot_count, key, profile_name, log):
-    profile_key, profile_text = load_profile(profile_name)
+def flash_slot(args, unit, slot, slot_count, key, entry, log):
+    profile_key, profile_text = load_profile(entry["profile"])
+    slot_name = entry["name"]
     print()
-    print(f"=== {unit}  slot {slot} of {slot_count}  profile {profile_key} ===")
+    print(f"=== {unit}  slot {slot} of {slot_count}  {slot_name}  profile {profile_key} ===")
     answer = ask(f"Connect slot {slot} to {args.port} and press Enter (s = skip, q = quit): ")
     if answer == "q":
         raise KeyboardInterrupt
@@ -275,7 +316,7 @@ def flash_slot(args, unit, slot, slot_count, key, profile_name, log):
         else:
             print(f"Board currently runs '{running}', which matches the unit file.")
 
-    write_identity_header(unit, slot, slot_count, key, profile_text)
+    write_identity_header(unit, slot, slot_count, key, profile_text, slot_name)
     command = find_platformio() + ["run", "-e", args.env, "-t", "upload", "--upload-port", args.port]
     print("Running: " + " ".join(command))
     returncode = upload(args.port, args.env)
@@ -285,9 +326,9 @@ def flash_slot(args, unit, slot, slot_count, key, profile_name, log):
                          "Check the cable and port, then run again with --slot "
                          f"{slot}.")
     serial_number = staged_serial() or "unknown"
-    log.append({"slot": slot, "serial": serial_number, "profile": profile_key,
+    log.append({"slot": slot, "name": slot_name, "serial": serial_number, "profile": profile_key,
                 "flashedAt": datetime.now().isoformat(timespec="seconds"), "env": args.env})
-    print(f"Slot {slot} flashed: serial {serial_number}, profile {profile_key}.")
+    print(f"Slot {slot} flashed: {slot_name}, serial {serial_number}, profile {profile_key}.")
     return True
 
 
@@ -298,6 +339,8 @@ def main():
     parser.add_argument("--slot", type=int, help="flash this slot only")
     parser.add_argument("--profiles", nargs="+",
                         help="profile per slot, in slot order; only when creating a new unit")
+    parser.add_argument("--names", nargs="+",
+                        help="name per slot, in slot order (default <UNIT>-CH<slot>); only with --profiles")
     parser.add_argument("--env", default=DEFAULT_ENV, help=f"PlatformIO environment (default {DEFAULT_ENV})")
     parser.add_argument("--no-check", action="store_true",
                         help="do not read the board's current profile before flashing")
@@ -310,13 +353,16 @@ def main():
         if unit_file.exists():
             raise FlashError(f"{unit_file.name} already exists. Edit it to change a slot's profile, "
                              "or leave out --profiles.")
-        create_unit_file(args.unit, args.profiles, unit_file)
+        create_unit_file(args.unit, args.profiles, unit_file, args.names)
     elif not unit_file.exists():
         raise FlashError(f"No unit file {unit_file.relative_to(PROJECT)}. Create it with --profiles, "
                          "one profile per slot.")
+    if args.names and not args.profiles:
+        raise FlashError("--names works only together with --profiles. To rename slots of an existing "
+                         "unit, edit the unit file or use the window.")
     slots = read_unit_file(unit_file)
-    for name in slots.values():
-        load_profile(name)  # check every profile before touching a board
+    for entry in slots.values():
+        load_profile(entry["profile"])  # check every profile before touching a board
     if args.slot is not None and args.slot not in slots:
         raise FlashError(f"Slot {args.slot} is not in {unit_file.name} (slots 1 to {len(slots)}).")
     if args.slot is not None and not key_file.exists():
@@ -343,7 +389,7 @@ def main():
     print()
     print(f"Summary for {args.unit} (label the boards):")
     for entry in flashed:
-        print(f"  slot {entry['slot']}: {entry['serial']}  {entry['profile']}")
+        print(f"  slot {entry['slot']}: {entry['name']}  {entry['serial']}  {entry['profile']}")
     missing = [slot for slot in targets if slot not in {entry["slot"] for entry in flashed}]
     if missing:
         print("  not flashed: slot " + ", ".join(str(slot) for slot in missing))

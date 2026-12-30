@@ -182,6 +182,27 @@ def apply_athena4(source):
     return source
 
 
+def apply_slot_names(source):
+    """Athena-4 slot names: a flashed unit board starts with its slot name
+    (for example VS4-001-CH1) as setup AP name and identification name,
+    instead of its serial. Both stay editable on the setup page."""
+    if "unitSyncDefaultApSsid" in source and "String unitSyncDefaultApSsid();" in source:
+        return source  # already applied (maintained source)
+    source = _replace(
+        source,
+        "void appendUnitSyncStatus(String &json, unsigned long now);\n",
+        "void appendUnitSyncStatus(String &json, unsigned long now);\n"
+        "String unitSyncDefaultApSsid();\n"
+        "String unitSyncDefaultName();\n")
+    source = _replace(
+        source,
+        "  if (ssidWasFactoryDefault) setupApSsid = deviceId;",
+        "  if (ssidWasFactoryDefault) setupApSsid = unitSyncDefaultApSsid();\n"
+        "  // [Athena-4] A unit board without a saved name shows its slot name.\n"
+        "  if (identificationName.length() == 0) identificationName = unitSyncDefaultName();")
+    return source
+
+
 def apply_version(source):
     old = 'const char         *FIRMWARE_VERSION           = "Athena-3";'
     if source.count(old) != 1:

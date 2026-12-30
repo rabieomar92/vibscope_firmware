@@ -57,6 +57,24 @@ that was changed in the field without updating the unit file.
 
 Each board still gets its own serial, setup AP name and MQTT topic.
 
+### Slot names
+
+Each slot has a name, by default `<unit>-CH<slot>`, for example `VS4-001-CH1`.
+You can give your own names in the flasher window (the Name column) or with
+`--names` on the command line, for example `Pump 1 DE`. A name has 1 to 32
+letters, digits, spaces, `-`, `_` or `.`, and every slot of a unit needs a
+different name.
+
+After flashing, a board uses its slot name as:
+
+- its setup WiFi name, so the phone lists `VS4-001-CH1` instead of a serial;
+- its identification name, which the dashboard shows, until you type
+  another one on the setup page.
+
+Both can still be changed on the board's setup page. The MQTT topic still uses
+the serial, so the dashboard keeps one record per board. Older unit files
+without names get the default names.
+
 ### Setup
 
 1. Power the whole unit.
