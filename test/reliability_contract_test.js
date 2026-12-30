@@ -60,7 +60,7 @@ for (let i = 0; i < 20; i++) {
 }
 assert.equal(simulatedWifiRetry, wifiRetryMaximum);
 
-assert.match(source, /FIRMWARE_VERSION\s*=\s*"Athena-3"/);
+assert.match(source, /FIRMWARE_VERSION\s*=\s*"Athena-4"/);
 assert.match(source, /millis\(\) - modbusRecoveryStartedMs/);
 assert.doesNotMatch(source, /return\s+millis\(\)\s*<\s*modbusRecovery/);
 assert.doesNotMatch(source, /eng\.freqX\s*=\s*eng\.freqY\s*=\s*eng\.freqZ\s*=\s*0/);
@@ -364,3 +364,18 @@ assert.equal(generationIsNewer(0, 0xffffffff), true);
 assert.equal(generationIsNewer(11, 12), false);
 
 console.log("Reliability contract tests passed.");
+
+// Athena-4: unit sync is wired into setup, loop, save, status and profile load.
+assert.match(source, /startSetupPortal\(\);\s*unitSyncBegin\(\);/);
+assert.match(source, /serviceWiFi\(\);\s*unitSyncService\(\);/);
+assert.match(source, /#include "unit_sync.h"\s*void setup\(\) \{/);
+assert.match(source, /unitSyncLocalNetworkSaved\(unitNetworkChanged\);/);
+assert.match(source, /void applySavedNetworkSettings\(\) \{[\s\S]*beginStaConnection\("settings saved"\);/);
+assert.match(source, /handleSave\(\) \{[\s\S]*applySavedNetworkSettings\(\);\s*\}/);
+assert.match(source, /appendUnitSyncStatus\(json, statusNow\);/);
+assert.match(source, /else if \(unitSyncLoadFactoryProfile\(ACTIVE_SENSOR_PROFILE\)\)/);
+// Athena-4 audit fixes.
+assert.equal((source.match(/attempts\+\+;\s*waitForModbusBackoff\(\);/g) || []).length, 2);
+assert.match(source, /noteDecodeReject\("bulkRead acceleration"\)/);
+assert.match(source, /"decodeRejectCount/);
+assert.match(source, /BASELINE_RETRY_INTERVAL_MS - 10000UL/);
