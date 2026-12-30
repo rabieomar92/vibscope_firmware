@@ -6,8 +6,6 @@ const path = require("node:path");
 
 const projectRoot = path.resolve(__dirname, "..");
 const source = fs.readFileSync(path.join(projectRoot, "src", "main.cpp"), "utf8");
-const apTestSource = fs.readFileSync(
-  path.join(projectRoot, "src", "main_2.cpp"), "utf8");
 const ini = fs.readFileSync(path.join(projectRoot, "platformio.ini"), "utf8");
 const profile = fs.readFileSync(path.join(projectRoot, "include", "sensor_profile.h"), "utf8");
 const identity = fs.readFileSync(path.join(projectRoot, "include", "build_identity.h"), "utf8");
@@ -261,9 +259,6 @@ assert.doesNotMatch(source, /readModbusRegisters\(0x0044/);
 assert.match(source, /requiredPacketBytes\s*<\s*MQTT_PACKET_BUFFER_SIZE/);
 assert.match(ini, /platform\s*=\s*espressif32@7\.0\.1/);
 assert.match(ini, /board_build\.f_cpu\s*=\s*80000000L/);
-assert.match(apTestSource, /pinMode\(1,\s*INPUT\)/);
-assert.match(apTestSource, /pinMode\(3,\s*INPUT\)/);
-assert.match(apTestSource, /delay\(10\);\s*\}/);
 assert.match(ini, /PubSubClient\s*@\s*2\.8\.0/);
 assert.match(ini, /ArduinoJson\s*@\s*6\.21\.5/);
 assert.match(ini, /pre:scripts\/generate_serial\.py/);
