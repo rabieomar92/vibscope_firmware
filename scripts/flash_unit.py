@@ -1,0 +1,305 @@
+#!/usr/bin/env python3
+"""Flash every board of one multi-channel VibScope unit, one slot at a time.
+
+All boards of a unit get the same unit key, so they can share WiFi/MQTT
+settings with each other over ESP-NOW. Each board gets its own slot number and
+the sensor profile listed for that slot in the unit file.
+
+First time for a unit (creates units/<UNIT>.json and units/<UNIT>.key):
+    python scripts/flash_unit.py --unit VS4-001 --port COM5 \\
+        --profiles witmotion_wtvb01 bx2601a_wz01m witmotion_wtvb01 banner_qm30vt3
+
+Later, all slots again (reads the unit file):
+    python scripts/flash_unit.py --unit VS4-001 --port COM5
+
+Re-flash one board only:
+    python scripts/flash_unit.py --unit VS4-001 --port COM5 --slot 3
+
+Keep the units/ folder backed up and out of git. If a unit's .key file is
+lost, a re-flashed board can no longer join the other boards of that unit and
+all of them must be flashed again with a new key.
+"""
+
+import argparse
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+
+PROJECT = Path(__file__).resolve().parent.parent
+UNITS_DIR = PROJECT / "units"
+PROFILES_DIR = PROJECT / "sensor_profiles"
+IDENTITY_HEADER = PROJECT / "include" / "unit_identity.h"
+STAGED_BUILD_IDENTITY = PROJECT / ".pio" / "original-achilles" / "include" / "build_identity.h"
+DEFAULT_ENV = "athena-4"
+PROFILE_MAX_BYTES = 12288  # SENSOR_PROFILE_UPLOAD_MAX_BYTES in the firmware
+UNIT_NAME = re.compile(r"^[A-Za-z0-9_-]{1,24}$")
+RAW_DELIMITER = ")VSPROFILE\""
+
+
+class FlashError(Exception):
+    pass
+
+
+# --- Unit file and key ---------------------------------------------------------
+
+def unit_paths(unit):
+    return UNITS_DIR / f"{unit}.json", UNITS_DIR / f"{unit}.key", UNITS_DIR / f"{unit}.flash-log.json"
+
+
+def profile_path(name):
+    name = name[:-5] if name.endswith(".json") else name
+    path = PROFILES_DIR / f"{name}.json"
+    if not path.is_file():
+        available = ", ".join(sorted(p.stem for p in PROFILES_DIR.glob("*.json") if p.stem != "schema-v3"))
+        raise FlashError(f"Sensor profile '{name}' not found in sensor_profiles/. Available: {available}")
+    return name, path
+
+
+def load_profile(name):
+    name, path = profile_path(name)
+    text = path.read_text(encoding="utf-8")
+    if len(text.encode("utf-8")) > PROFILE_MAX_BYTES:
+        raise FlashError(f"Profile '{name}' is larger than the firmware's {PROFILE_MAX_BYTES}-byte limit.")
+    try:
+        document = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise FlashError(f"Profile '{name}' is not valid JSON: {error}") from None
+    if document.get("schemaVersion") != 3 or not document.get("profileKey"):
+        raise FlashError(f"Profile '{name}' must be schemaVersion 3 with a profileKey.")
+    if RAW_DELIMITER in text:
+        raise FlashError(f"Profile '{name}' contains the text {RAW_DELIMITER}, which cannot be embedded.")
+    return document["profileKey"], text
+
+
+def create_unit_file(unit, profiles, unit_file):
+    if not 1 <= len(profiles) <= 8:
+        raise FlashError("--profiles needs one profile per slot, 1 to 8 slots.")
+    slots = {}
+    for index, name in enumerate(profiles, start=1):
+        profile_name, _ = profile_path(name)
+        load_profile(profile_name)
+        slots[str(index)] = profile_name
+    unit_file.parent.mkdir(parents=True, exist_ok=True)
+    unit_file.write_text(json.dumps({"unit": unit, "customer": "", "slots": slots}, indent=2) + "\n",
+                         encoding="utf-8")
+    print(f"Created {unit_file.relative_to(PROJECT)} with {len(slots)} slots.")
+
+
+def read_unit_file(unit_file):
+    document = json.loads(unit_file.read_text(encoding="utf-8"))
+    slots = document.get("slots") or {}
+    if not slots or any(not key.isdigit() for key in slots):
+        raise FlashError(f"{unit_file.name} must have a 'slots' object such as {{\"1\": \"witmotion_wtvb01\"}}.")
+    numbers = sorted(int(key) for key in slots)
+    if numbers != list(range(1, len(numbers) + 1)) or len(numbers) > 8:
+        raise FlashError(f"{unit_file.name}: slots must be numbered 1, 2, 3 ... with no gaps (8 at most).")
+    return {int(key): value for key, value in slots.items()}
+
+
+def read_or_create_key(key_file):
+    if key_file.exists():
+        key_hex = key_file.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", key_hex):
+            raise FlashError(f"{key_file.name} is damaged: it must hold 64 hexadecimal characters.")
+        return bytes.fromhex(key_hex)
+    key = secrets.token_bytes(32)
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    key_file.write_text(key.hex() + "\n", encoding="utf-8")
+    print(f"Created a new unit key in {key_file.relative_to(PROJECT)}. Back up the units/ folder.")
+    return key
+
+
+# --- Identity header -------------------------------------------------------------
+
+def write_identity_header(unit, slot, slot_count, key, profile_text):
+    key_bytes = ", ".join(f"0x{byte:02X}" for byte in key)
+    IDENTITY_HEADER.write_text(
+        "#pragma once\n"
+        "// Generated by scripts/flash_unit.py for one slot of one unit.\n"
+        "// Holds the unit key: never commit this file. It is deleted after flashing.\n"
+        f'#define VIBSCOPE_UNIT_ID "{unit}"\n'
+        f"#define VIBSCOPE_UNIT_SLOT {slot}\n"
+        f"#define VIBSCOPE_UNIT_SLOT_COUNT {slot_count}\n"
+        f"#define VIBSCOPE_UNIT_KEY_BYTES {{{key_bytes}}}\n"
+        "#define VIBSCOPE_UNIT_HAS_PROFILE 1\n"
+        "static const char VIBSCOPE_UNIT_PROFILE_JSON[] PROGMEM = R\"VSPROFILE(" + profile_text +
+        ")VSPROFILE\";\n",
+        encoding="utf-8")
+
+
+def remove_identity_header():
+    if IDENTITY_HEADER.exists():
+        IDENTITY_HEADER.unlink()
+
+
+# --- Board interaction -------------------------------------------------------------
+
+def find_platformio():
+    for candidate in (os.environ.get("PIO"), shutil.which("pio"), shutil.which("platformio")):
+        if candidate:
+            return [candidate]
+    home = Path.home() / ".platformio" / "penv"
+    for candidate in (home / "Scripts" / "platformio.exe", home / "Scripts" / "pio.exe",
+                      home / "bin" / "platformio", home / "bin" / "pio"):
+        if candidate.exists():
+            return [str(candidate)]
+    return [sys.executable, "-m", "platformio"]
+
+
+def read_running_profile(port, seconds=6.0):
+    """Reset the board and read its boot log for the active profile key."""
+    try:
+        import serial  # pyserial, installed with PlatformIO
+    except ImportError:
+        return None, "pyserial is not installed for this Python"
+    try:
+        with serial.Serial(port, 115200, timeout=0.2) as link:
+            link.dtr = False
+            link.rts = True   # EN low: hold the board in reset
+            time.sleep(0.15)
+            link.rts = False  # release: normal boot
+            deadline = time.time() + seconds
+            log = b""
+            while time.time() < deadline:
+                log += link.read(512)
+                match = re.search(rb"Loaded '([^']+)'|using built-in '([^']+)'", log)
+                if match:
+                    found = match.group(1) or match.group(2)
+                    return found.decode("utf-8", "replace"), None
+    except Exception as error:  # port busy, unplugged, permissions
+        return None, str(error)
+    return None, "no profile line in the boot log"
+
+
+def staged_serial():
+    try:
+        text = STAGED_BUILD_IDENTITY.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None
+    match = re.search(r'#define IVSS_BUILD_SERIAL "([^"]+)"', text)
+    return match.group(1) if match else None
+
+
+def ask(prompt):
+    try:
+        return input(prompt).strip().lower()
+    except EOFError:
+        return "q"
+
+
+def flash_slot(args, unit, slot, slot_count, key, profile_name, log):
+    profile_key, profile_text = load_profile(profile_name)
+    print()
+    print(f"=== {unit}  slot {slot} of {slot_count}  profile {profile_key} ===")
+    answer = ask(f"Connect slot {slot} to {args.port} and press Enter (s = skip, q = quit): ")
+    if answer == "q":
+        raise KeyboardInterrupt
+    if answer == "s":
+        print(f"Slot {slot} skipped.")
+        return False
+
+    if not args.no_check:
+        running, problem = read_running_profile(args.port)
+        if running is None:
+            print(f"Could not read the board's current profile ({problem}). Continuing.")
+        elif running != profile_key:
+            print(f"WARNING: this board currently runs profile '{running}', "
+                  f"but {unit}.json says '{profile_key}' for slot {slot}.")
+            print("If the sensor was changed in the field, update the unit file first.")
+            if ask("Flash anyway with the unit-file profile? [y/N]: ") != "y":
+                print(f"Slot {slot} not flashed.")
+                return False
+        else:
+            print(f"Board currently runs '{running}', which matches the unit file.")
+
+    write_identity_header(unit, slot, slot_count, key, profile_text)
+    command = find_platformio() + ["run", "-e", args.env, "-t", "upload", "--upload-port", args.port]
+    print("Running: " + " ".join(command))
+    result = subprocess.run(command, cwd=PROJECT)
+    remove_identity_header()
+    if result.returncode != 0:
+        raise FlashError(f"Upload of slot {slot} failed (exit code {result.returncode}). "
+                         "Check the cable and port, then run again with --slot "
+                         f"{slot}.")
+    serial_number = staged_serial() or "unknown"
+    log.append({"slot": slot, "serial": serial_number, "profile": profile_key,
+                "flashedAt": datetime.now().isoformat(timespec="seconds"), "env": args.env})
+    print(f"Slot {slot} flashed: serial {serial_number}, profile {profile_key}.")
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Flash all boards of one multi-channel VibScope unit.")
+    parser.add_argument("--unit", required=True, help="unit name, for example VS4-001")
+    parser.add_argument("--port", required=True, help="serial port, for example COM5")
+    parser.add_argument("--slot", type=int, help="flash this slot only")
+    parser.add_argument("--profiles", nargs="+",
+                        help="profile per slot, in slot order; only when creating a new unit")
+    parser.add_argument("--env", default=DEFAULT_ENV, help=f"PlatformIO environment (default {DEFAULT_ENV})")
+    parser.add_argument("--no-check", action="store_true",
+                        help="do not read the board's current profile before flashing")
+    args = parser.parse_args()
+
+    if not UNIT_NAME.match(args.unit):
+        raise FlashError("Unit names may use letters, digits, '-' and '_' only (24 characters at most).")
+    unit_file, key_file, log_file = unit_paths(args.unit)
+    if args.profiles:
+        if unit_file.exists():
+            raise FlashError(f"{unit_file.name} already exists. Edit it to change a slot's profile, "
+                             "or leave out --profiles.")
+        create_unit_file(args.unit, args.profiles, unit_file)
+    elif not unit_file.exists():
+        raise FlashError(f"No unit file {unit_file.relative_to(PROJECT)}. Create it with --profiles, "
+                         "one profile per slot.")
+    slots = read_unit_file(unit_file)
+    for name in slots.values():
+        load_profile(name)  # check every profile before touching a board
+    if args.slot is not None and args.slot not in slots:
+        raise FlashError(f"Slot {args.slot} is not in {unit_file.name} (slots 1 to {len(slots)}).")
+    if args.slot is not None and not key_file.exists():
+        raise FlashError(f"{key_file.name} is missing. The other boards use the lost key, so flash "
+                         "every slot again (leave out --slot); a new key will be made.")
+    key = read_or_create_key(key_file)
+
+    log = json.loads(log_file.read_text(encoding="utf-8")) if log_file.exists() else []
+    targets = [args.slot] if args.slot is not None else sorted(slots)
+    flashed = []
+    try:
+        for slot in targets:
+            entries = []
+            if flash_slot(args, args.unit, slot, len(slots), key, slots[slot], entries):
+                flashed.extend(entries)
+    except KeyboardInterrupt:
+        print("\nStopped.")
+    finally:
+        remove_identity_header()
+        if flashed:
+            log.extend(flashed)
+            log_file.write_text(json.dumps(log, indent=2) + "\n", encoding="utf-8")
+
+    print()
+    print(f"Summary for {args.unit} (label the boards):")
+    for entry in flashed:
+        print(f"  slot {entry['slot']}: {entry['serial']}  {entry['profile']}")
+    missing = [slot for slot in targets if slot not in {entry["slot"] for entry in flashed}]
+    if missing:
+        print("  not flashed: slot " + ", ".join(str(slot) for slot in missing))
+    if flashed:
+        print("Power the whole unit, join ONE board's setup AP and save WiFi/MQTT there. "
+              "The other boards copy the settings.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except FlashError as error:
+        remove_identity_header()
+        print(f"ERROR: {error}")
+        sys.exit(1)

@@ -1,0 +1,189 @@
+"""Athena-4 overlay for the maintained and staged Achilles sources.
+
+Applied after the Athena-3 Modbus retry overlay. It adds:
+  * unit sync (include/unit_sync.h): the boards of one multi-channel VibScope
+    share WiFi/MQTT settings over ESP-NOW and show a read-only slot overview;
+  * the unit-file sensor profile, written at flashing time per slot;
+  * sensor-fault audit fixes:
+      - baseline calibration no longer burns its attempt budget inside the
+        Modbus failure backoff, so one bad frame cannot fail calibration;
+      - a decoded value rejected by the profile (invalidRaw, validRange or a
+        non-finite number) is counted and named in lastError instead of
+        showing an unexplained "communication fault";
+      - a failed boot probe retries calibration after 10 s, not 60 s, so
+        boards on a shared supply whose sensors start slowly recover sooner.
+"""
+
+FIRMWARE_VERSION = "Athena-4"
+
+
+def _replace(source, old, new, count=1):
+    if source.count(old) != count:
+        raise RuntimeError("Athena-4 overlay needs review: " + old.strip()[:80])
+    return source.replace(old, new)
+
+
+def apply_athena4(source):
+    if "unitSyncService" in source:
+        return source  # already applied (maintained source)
+
+    # Prototypes used before unit_sync.h is included.
+    source = _replace(
+        source,
+        "bool parseSensorProfileJson(const String &json, ModbusSensorProfile &profile, String &error);\n",
+        "bool parseSensorProfileJson(const String &json, ModbusSensorProfile &profile, String &error);\n"
+        "void applySavedNetworkSettings();\n"
+        "void unitSyncBegin();\n"
+        "void unitSyncService();\n"
+        "void unitSyncLocalNetworkSaved(bool networkChanged);\n"
+        "String unitSyncSaveMessage(bool networkChanged);\n"
+        "bool unitSyncLoadFactoryProfile(ModbusSensorProfile &profile);\n"
+        "void appendUnitSyncStatus(String &json, unsigned long now);\n")
+
+    # Unit-file profile: used when no uploaded profile is stored, which is the
+    # state right after flashing (the upload erases the whole flash).
+    source = _replace(
+        source,
+        "  } else {\n    // Empty or corrupted profile storage never prevents operation: the",
+        "  } else if (unitSyncLoadFactoryProfile(ACTIVE_SENSOR_PROFILE)) {\n"
+        "    // [Athena-4] Profile chosen for this slot in the unit file at flashing.\n"
+        "    sensorProfileLoadedFromStorage = true;\n"
+        "    useSplitModbusReads = !ACTIVE_SENSOR_PROFILE.supportsContiguousFastFrame;\n"
+        "    Serial.printf(\"[Profile] Loaded '%s' from the unit file.\\n\",\n"
+        "                  ACTIVE_SENSOR_PROFILE.profileKey);\n"
+        "  } else {\n    // Empty or corrupted profile storage never prevents operation: the")
+
+    # handleSave: share changed network settings with the unit.
+    source = _replace(
+        source,
+        "  const bool setupApCredentialsChanged =\n"
+        "    setupApSsid != oldSetupApSsid || setupApPass != oldSetupApPass;",
+        "  // [Athena-4] Only WiFi and MQTT settings are shared with sibling boards.\n"
+        "  const bool unitNetworkChanged =\n"
+        "    wifiSsid != oldWifiSsid || wifiPass != oldWifiPass ||\n"
+        "    wifiEnterpriseUser != oldWifiEnterpriseUser ||\n"
+        "    mqttBroker != oldMqttBroker || mqttUser != oldMqttUser ||\n"
+        "    mqttPass != oldMqttPass || mqttPort != oldMqttPort;\n"
+        "  unitSyncLocalNetworkSaved(unitNetworkChanged);\n"
+        "  const bool setupApCredentialsChanged =\n"
+        "    setupApSsid != oldSetupApSsid || setupApPass != oldSetupApPass;")
+    source = _replace(
+        source,
+        "  if (setupApCredentialsChanged) {\n    successMessage +=",
+        "  successMessage += unitSyncSaveMessage(unitNetworkChanged);\n"
+        "  if (setupApCredentialsChanged) {\n    successMessage +=")
+
+    # Move the "apply saved WiFi/MQTT settings" tail of handleSave() into a
+    # function, so settings received from a sibling take the same path.
+    start_marker = "  mqttClient.disconnect();\n  mqttClient.setServer(mqttBroker.c_str(), mqttPort);"
+    end_marker = ('    beginStaConnection("settings saved");\n  }\n}\n\n'
+                  "void handleProfileUploadStream() {")
+    if source.count(start_marker) != 1 or source.count(end_marker) != 1:
+        raise RuntimeError("Athena-4 overlay needs review: handleSave apply block")
+    start = source.index(start_marker)
+    end = source.index(end_marker)
+    block = source[start:end] + '    beginStaConnection("settings saved");\n  }\n'
+    source = (source[:start] + "  applySavedNetworkSettings();\n}\n\n"
+              "// [Athena-4] Shared by handleSave() and settings received from a sibling.\n"
+              "void applySavedNetworkSettings() {\n" + block + "}\n\n"
+              "void handleProfileUploadStream() {" + source[end + len(end_marker):])
+
+    # /status: unit overview and decode rejects.
+    source = _replace(
+        source,
+        "  statusLedService.appendStatus(json, statusNow);",
+        "  statusLedService.appendStatus(json, statusNow);\n"
+        "  appendUnitSyncStatus(json, statusNow);")
+    source = _replace(
+        source,
+        '  json += "\\"retryRecoveredCount\\":" + String(modbusRetryRecoveredCount) + ",";',
+        '  json += "\\"retryRecoveredCount\\":" + String(modbusRetryRecoveredCount) + ",";\n'
+        '  json += "\\"decodeRejectCount\\":" + String(sensorDecodeRejectCount) + ",";')
+
+    # Unit sync service.
+    source = _replace(source, "\nvoid setup() {\n",
+                      '\n#include "unit_sync.h"\n\nvoid setup() {\n')
+    source = _replace(
+        source,
+        "  WiFi.onEvent(onWifiEvent);\n  startSetupPortal();\n",
+        "  WiFi.onEvent(onWifiEvent);\n  startSetupPortal();\n"
+        "  unitSyncBegin();  // [Athena-4] needs the radio started above\n")
+    source = _replace(
+        source,
+        "  serviceWiFi();\n\n  unsigned long now = millis();",
+        "  serviceWiFi();\n  unitSyncService();\n\n  unsigned long now = millis();")
+
+    # --- Sensor-fault audit fixes ---------------------------------------------
+    source = _replace(
+        source,
+        "uint32_t      modbusNoiseByteCount = 0;",
+        "uint32_t      modbusNoiseByteCount = 0;\n"
+        "uint32_t      sensorDecodeRejectCount = 0;")
+    source = _replace(
+        source,
+        "bool decodeFieldFromBlock(const ModbusFieldProfile &field,\n",
+        "// [Athena-4] The bus answered, but the profile rejected the value. Name it\n"
+        "// so a technician does not chase a wiring fault that is not there.\n"
+        "void noteDecodeReject(const char *label) {\n"
+        "  saturatingAdd(sensorDecodeRejectCount);\n"
+        "  snprintf(lastModbusErrorReason, sizeof(lastModbusErrorReason),\n"
+        "           \"%s:value rejected by profile (invalidRaw/validRange/non-finite)\",\n"
+        "           label ? label : \"sensor\");\n"
+        "  static unsigned long lastLogMs = 0;\n"
+        "  if (millis() - lastLogMs >= SENSOR_LOG_INTERVAL_MS) {\n"
+        "    lastLogMs = millis();\n"
+        "#if defined(CONTROLLER_LOG_PRINTF)\n"
+        "    CONTROLLER_LOG_PRINTF(\"[Sensor] %s\\n\", lastModbusErrorReason);\n"
+        "#else\n"
+        "    Serial.printf(\"[Sensor] %s\\n\", lastModbusErrorReason);\n"
+        "#endif\n"
+        "  }\n"
+        "}\n\n"
+        "bool decodeFieldFromBlock(const ModbusFieldProfile &field,\n")
+    source = _replace(
+        source,
+        "            data, decoded[axis])) {\n        return false;",
+        "            data, decoded[axis])) {\n        noteDecodeReject(label);\n        return false;")
+    source = _replace(
+        source,
+        "frameBase, frameCount, data, acceleration[axis])) {\n      return false;",
+        "frameBase, frameCount, data, acceleration[axis])) {\n"
+        "      noteDecodeReject(\"bulkRead acceleration\");\n      return false;")
+    source = _replace(
+        source,
+        "bool calibrateSensorBaseline() {",
+        "// [Athena-4] During calibration, wait out the failure backoff instead of\n"
+        "// counting skipped reads as attempts. Before, one bad frame could burn about\n"
+        "// 45 of the 250 attempts without touching the bus and fail calibration.\n"
+        "void waitForModbusBackoff() {\n"
+        "  if (lastModbusFailureMs == 0) return;\n"
+        "  const unsigned long elapsed = millis() - lastModbusFailureMs;\n"
+        "  if (elapsed < MODBUS_FAILURE_BACKOFF_MS) {\n"
+        "    delay(MODBUS_FAILURE_BACKOFF_MS - elapsed);\n"
+        "    feedWatchdog();\n"
+        "  }\n"
+        "}\n\n"
+        "bool calibrateSensorBaseline() {")
+    source = _replace(
+        source,
+        "    attempts++;\n    float ax = 0.0f, ay = 0.0f, az = 0.0f;\n",
+        "    attempts++;\n    waitForModbusBackoff();\n    float ax = 0.0f, ay = 0.0f, az = 0.0f;\n",
+        count=2)
+    source = _replace(
+        source,
+        "    !sensorReadyForCalibration || !calibrateSensorBaseline();\n"
+        "  if (baselineCalibrationPending) {\n",
+        "    !sensorReadyForCalibration || !calibrateSensorBaseline();\n"
+        "  if (baselineCalibrationPending) {\n"
+        "    // [Athena-4] Retry after 10 s instead of 60 s. Sensors sharing one supply\n"
+        "    // with other boards can need longer than the 800 ms boot settle time.\n"
+        "    lastBaselineCalibrationAttemptMs =\n"
+        "      millis() - (BASELINE_RETRY_INTERVAL_MS - 10000UL);\n")
+    return source
+
+
+def apply_version(source):
+    old = 'const char         *FIRMWARE_VERSION           = "Athena-3";'
+    if source.count(old) != 1:
+        raise RuntimeError("Athena-3 version definition changed; review the Athena-4 overlay")
+    return source.replace(old, old.replace('"Athena-3"', '"%s"' % FIRMWARE_VERSION))

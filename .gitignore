@@ -19,3 +19,8 @@ backups/*
 !backups/Achilles/
 release/*.zip
 release/*.zip.sha256
+
+# Athena-4 unit keys and per-slot identity. Never commit these: they let
+# anyone read or change a unit's WiFi and MQTT settings over the air.
+units/
+include/unit_identity.h

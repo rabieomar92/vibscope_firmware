@@ -54,9 +54,32 @@ static const char IVSS_LIVE_STATUS_SCRIPT[] PROGMEM = R"IVSSJS(
     field('Last WiFi Failure', sta.lastDisconnectReason ? 'reason ' + sta.lastDisconnectReason + ' - ' + sta.lastDisconnectText :
       'no association attempt has failed yet', 'warn');
     rows.get('Last WiFi Failure').hidden = sta.connected || !sta.configured;
+    renderUnit(s.unit);
     document.getElementById('currentProfile').value = s.sensorProfile;
     lastUpdate = new Date().toLocaleTimeString();
     note.textContent = 'Live | updated ' + lastUpdate + ' | refreshes every 2 seconds';
+  }
+  // Athena-4: read-only overview of every slot of a multi-channel unit.
+  function renderUnit(unit) {
+    if (!unit || !unit.enabled) return;
+    const others = unit.boards.filter(b => !b.self);
+    const heard = others.filter(b => b.seen && b.ageMs < 20000).length;
+    field('Unit', unit.id + ' | this board is slot ' + unit.slot + ' of ' + unit.slots +
+      ' | hearing ' + heard + ' of ' + others.length + ' other boards' +
+      (unit.duplicateSlot ? ' | WARNING: another board uses this slot number' : ''),
+      unit.duplicateSlot ? 'bad' : heard === others.length ? 'ok' : 'warn');
+    for (const b of unit.boards) {
+      const label = 'Slot ' + b.slot + (b.self ? ' (this board)' : '');
+      if (!b.seen) { field(label, 'not heard yet', 'warn'); continue; }
+      const stale = !b.self && b.ageMs >= 20000;
+      const up = b.uptimeS >= 3600 ? (b.uptimeS / 3600).toFixed(1) + ' h' :
+        b.uptimeS >= 60 ? Math.floor(b.uptimeS / 60) + ' min' : b.uptimeS + ' s';
+      field(label, b.profile + ' | sensor ' + (b.sensorOk ? 'OK' : 'FAULT') +
+        ' | WiFi ' + (b.wifi ? 'up' : 'down') + ' | MQTT ' + (b.mqtt ? 'up' : 'down') +
+        ' | up ' + up + ' | ' + b.serial +
+        (b.self ? '' : ' | heard ' + (b.ageMs / 1000).toFixed(0) + 's ago'),
+        stale ? 'warn' : b.sensorOk ? 'ok' : 'bad');
+    }
   }
   async function refresh() {
     clearTimeout(timer);

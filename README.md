@@ -1,10 +1,24 @@
-# Athena-3 - IVSS ESP32 firmware
+# Athena-4 - IVSS ESP32 firmware
 
-Athena-3 is the current IVSS Controller firmware for ESP32-WROOM and the Waveshare
-TTL TO RS485 (C) converter. The default PlatformIO environment is `athena-3` and
-the firmware identifies itself as `Athena-3`. It adds a Modbus retry policy to
-Athena; see [RELEASE_ATHENA_3.md](RELEASE_ATHENA_3.md). The earlier 26 October
-2026 snapshot is described in [RELEASE_ATHENA.md](RELEASE_ATHENA.md).
+Athena-4 is the current IVSS Controller firmware for ESP32-WROOM and the Waveshare
+TTL TO RS485 (C) converter. The default PlatformIO environment is `athena-4` and
+the firmware identifies itself as `Athena-4`. It adds support for multi-channel
+units (several ESP32 boards on one carrier) and sensor-fault fixes; see
+[RELEASE_ATHENA_4.md](RELEASE_ATHENA_4.md). The Modbus retry policy came in
+[RELEASE_ATHENA_3.md](RELEASE_ATHENA_3.md), and the 26 October 2026 snapshot is
+described in [RELEASE_ATHENA.md](RELEASE_ATHENA.md).
+
+## Multi-channel units
+
+Flash every board of a unit with one command, moving the cable slot by slot:
+
+```sh
+python scripts/flash_unit.py --unit VS4-001 --port COM5 --profiles witmotion_wtvb01 bx2601a_wz01m witmotion_wtvb01 banner_qm30vt3
+```
+
+Then power the unit, join one board's setup AP and save WiFi and MQTT there.
+The other boards copy the settings. Keep the `units/` folder backed up and out
+of git; it holds each unit's key and slot profiles.
 
 ## Hardware
 
@@ -25,7 +39,7 @@ portal is at `http://192.168.4.1` while connected to the device's setup Wi-Fi.
 Install PlatformIO Core, clone the repository, then run from this directory:
 
 ```sh
-pio run -e athena-3
+pio run -e athena-4
 ```
 
 The board platform and libraries are pinned in `platformio.ini`. The production
@@ -39,7 +53,7 @@ the maintained source and can be built with `pio run -e achilles_current`.
 To program a device, select its actual serial port:
 
 ```sh
-pio run -e athena-3 -t upload --upload-port COM5
+pio run -e athena-4 -t upload --upload-port COM5
 ```
 
 The upload hooks **erase the full flash and allocate a new serial**. Saved

@@ -1,4 +1,4 @@
-"""Build Athena-3 from the verified Achilles base without changing the archive."""
+"""Build Athena-4 from the verified Achilles base without changing the archive."""
 Import("env")
 
 import hashlib
@@ -28,6 +28,16 @@ shutil.copy2(project / "include" / "status_led.h", stage / "include" / "status_l
 shutil.copy2(project / "include" / "status_led_pattern.h", stage / "include" / "status_led_pattern.h")
 shutil.copy2(project / "include" / "live_status_page.h", stage / "include" / "live_status_page.h")
 shutil.copy2(project / "include" / "sensor_rx_trace.h", stage / "include" / "sensor_rx_trace.h")
+shutil.copy2(project / "include" / "unit_sync.h", stage / "include" / "unit_sync.h")
+shutil.copy2(project / "include" / "unit_sync_protocol.h", stage / "include" / "unit_sync_protocol.h")
+# Athena-4: include/unit_identity.h exists only while scripts/flash_unit.py
+# flashes one slot of a unit. Never let a stale copy reach an ordinary build.
+unit_identity = project / "include" / "unit_identity.h"
+staged_unit_identity = stage / "include" / "unit_identity.h"
+if unit_identity.exists():
+    shutil.copy2(unit_identity, staged_unit_identity)
+elif staged_unit_identity.exists():
+    staged_unit_identity.unlink()
 staged_main = stage / "src" / "main.cpp"
 source = staged_main.read_text(encoding="utf-8")
 version_definition = 'const char         *FIRMWARE_VERSION           = "Achilles";'
@@ -72,6 +82,11 @@ source = live_overlay["apply_live_status"](source)
 modbus_overlay = runpy.run_path(str(project / "scripts" / "modbus_retry_overlay.py"))
 source = modbus_overlay["apply_modbus_retry"](source)
 source = modbus_overlay["apply_version"](source)
+# Athena-4: unit sync for multi-channel units, unit-file sensor profile and
+# sensor-fault audit fixes. The same overlay produced the maintained src/main.cpp.
+athena4_overlay = runpy.run_path(str(project / "scripts" / "athena4_overlay.py"))
+source = athena4_overlay["apply_athena4"](source)
+source = athena4_overlay["apply_version"](source)
 staged_main.write_text(source, encoding="utf-8")
 
 # Keep the original embedded asset name used by the firmware's linker symbols.
@@ -86,4 +101,4 @@ try:
     env.SConscript(str(stage / "scripts" / "generate_serial.py"), exports="env")
 finally:
     env.Replace(PROJECT_DIR=str(project))
-print("[Athena-3] Building verified Achilles base with current wiring, LED timer, RX trace, live status and Modbus retry policy")
+print("[Athena-4] Building verified Achilles base with current wiring, LED timer, RX trace, live status, Modbus retry policy and unit sync")

@@ -178,7 +178,7 @@ const char         *FIRMWARE_VERSION           = "achilles_invert_diag";
 #elif defined(ACHILLES_INVERT)
 const char         *FIRMWARE_VERSION           = "achilles_invert";
 #else
-const char         *FIRMWARE_VERSION           = "Athena-3";
+const char         *FIRMWARE_VERSION           = "Athena-4";
 #endif
 const char         *BUILD_SERIAL_NUMBER        = IVSS_BUILD_SERIAL;
 const char         *SENSOR_MODEL_NAME          = ACTIVE_SENSOR_PROFILE.modelName;
@@ -416,6 +416,7 @@ uint32_t      modbusExceptionCount = 0;
 uint32_t      modbusBadFrameCount = 0;
 uint32_t      modbusEchoCount     = 0;
 uint32_t      modbusNoiseByteCount = 0;
+uint32_t      sensorDecodeRejectCount = 0;
 uint32_t      modbusSuccessCount  = 0;
 uint8_t       consecutiveModbusFailures = 0;
 uint8_t       consecutiveFailedAcquisitions = 0;
@@ -505,6 +506,13 @@ void loadSensorProfile();
 bool persistSensorProfile(const ModbusSensorProfile &profile);
 bool validateSensorProfile(const ModbusSensorProfile &profile, String &error);
 bool parseSensorProfileJson(const String &json, ModbusSensorProfile &profile, String &error);
+void applySavedNetworkSettings();
+void unitSyncBegin();
+void unitSyncService();
+void unitSyncLocalNetworkSaved(bool networkChanged);
+String unitSyncSaveMessage(bool networkChanged);
+bool unitSyncLoadFactoryProfile(ModbusSensorProfile &profile);
+void appendUnitSyncStatus(String &json, unsigned long now);
 String sensorProfileJson(const ModbusSensorProfile &profile);
 void generateDeviceId();
 void startSetupPortal();
@@ -1124,6 +1132,12 @@ void loadSensorProfile() {
         "[Profile] Profile storage is degraded; repairing redundancy.");
       persistSensorProfile(ACTIVE_SENSOR_PROFILE);
     }
+  } else if (unitSyncLoadFactoryProfile(ACTIVE_SENSOR_PROFILE)) {
+    // [Athena-4] Profile chosen for this slot in the unit file at flashing.
+    sensorProfileLoadedFromStorage = true;
+    useSplitModbusReads = !ACTIVE_SENSOR_PROFILE.supportsContiguousFastFrame;
+    Serial.printf("[Profile] Loaded '%s' from the unit file.\n",
+                  ACTIVE_SENSOR_PROFILE.profileKey);
   } else {
     // Empty or corrupted profile storage never prevents operation: the
     // firmware's audited profile remains active.
@@ -3351,6 +3365,13 @@ void handleSave() {
     return;
   }
 
+  // [Athena-4] Only WiFi and MQTT settings are shared with sibling boards.
+  const bool unitNetworkChanged =
+    wifiSsid != oldWifiSsid || wifiPass != oldWifiPass ||
+    wifiEnterpriseUser != oldWifiEnterpriseUser ||
+    mqttBroker != oldMqttBroker || mqttUser != oldMqttUser ||
+    mqttPass != oldMqttPass || mqttPort != oldMqttPort;
+  unitSyncLocalNetworkSaved(unitNetworkChanged);
   const bool setupApCredentialsChanged =
     setupApSsid != oldSetupApSsid || setupApPass != oldSetupApPass;
   String successMessage =
@@ -3360,6 +3381,7 @@ void handleSave() {
       " The requested acquisition interval was below this sensor profile's safe minimum; IVSS applied " +
       String(parsedPollInterval) + " ms.";
   }
+  successMessage += unitSyncSaveMessage(unitNetworkChanged);
   if (setupApCredentialsChanged) {
     successMessage +=
       " The setup network will restart; reconnect using the saved AP name and password.";
@@ -3394,6 +3416,11 @@ void handleSave() {
     setupApRestartAfterMs = millis() + 1500UL;
   }
 
+  applySavedNetworkSettings();
+}
+
+// [Athena-4] Shared by handleSave() and settings received from a sibling.
+void applySavedNetworkSettings() {
   mqttClient.disconnect();
   mqttClient.setServer(mqttBroker.c_str(), mqttPort);
   mqttClient.setCallback(mqttMessageReceived);
@@ -3685,12 +3712,14 @@ void handleStatus() {
   json += "\"echoCount\":" + String(modbusEchoCount) + ",";
   json += "\"retryCount\":" + String(modbusRetryCount) + ",";
   json += "\"retryRecoveredCount\":" + String(modbusRetryRecoveredCount) + ",";
+  json += "\"decodeRejectCount\":" + String(sensorDecodeRejectCount) + ",";
   json += "\"consecutiveFailedAcquisitions\":" + String(consecutiveFailedAcquisitions) + ",";
   json += "\"discardedNoiseBytes\":" + String(modbusNoiseByteCount) + ",";
   json += "\"lastError\":\"" + jsonEscape(String(lastModbusErrorReason)) + "\"";
   appendSensorRxTraceStatus(json);
   json += "}";
   statusLedService.appendStatus(json, statusNow);
+  appendUnitSyncStatus(json, statusNow);
   json += ",\"reliability\":{";
   json += "\"configStorageHealthy\":" + String(configStorageHealthy ? "true" : "false") + ",";
   json += "\"configStorageError\":\"" +
@@ -4306,6 +4335,24 @@ bool decodeGenericField(const ModbusFieldProfile &field,
   return true;
 }
 
+// [Athena-4] The bus answered, but the profile rejected the value. Name it
+// so a technician does not chase a wiring fault that is not there.
+void noteDecodeReject(const char *label) {
+  saturatingAdd(sensorDecodeRejectCount);
+  snprintf(lastModbusErrorReason, sizeof(lastModbusErrorReason),
+           "%s:value rejected by profile (invalidRaw/validRange/non-finite)",
+           label ? label : "sensor");
+  static unsigned long lastLogMs = 0;
+  if (millis() - lastLogMs >= SENSOR_LOG_INTERVAL_MS) {
+    lastLogMs = millis();
+#if defined(CONTROLLER_LOG_PRINTF)
+    CONTROLLER_LOG_PRINTF("[Sensor] %s\n", lastModbusErrorReason);
+#else
+    Serial.printf("[Sensor] %s\n", lastModbusErrorReason);
+#endif
+  }
+}
+
 bool decodeFieldFromBlock(const ModbusFieldProfile &field,
                           uint16_t blockStart, uint16_t blockCount,
                           const uint8_t *data,
@@ -4349,6 +4396,7 @@ bool readGenericVector(const ModbusFieldProfile fields[3],
       if (!decodeFieldFromBlock(
             fields[axis], (uint16_t)spanStart, (uint16_t)spanCount,
             data, decoded[axis])) {
+        noteDecodeReject(label);
         return false;
       }
     }
@@ -4558,6 +4606,7 @@ bool readSensorFastFrame(
     if (!decodeFieldFromBlock(
           ACTIVE_SENSOR_PROFILE.accelerationFields[axis],
           frameBase, frameCount, data, acceleration[axis])) {
+      noteDecodeReject("bulkRead acceleration");
       return false;
     }
     velocityDecoded =
@@ -4648,6 +4697,18 @@ bool readSensorClock(SensorClockTime &t) {
   return t.valid;
 }
 
+// [Athena-4] During calibration, wait out the failure backoff instead of
+// counting skipped reads as attempts. Before, one bad frame could burn about
+// 45 of the 250 attempts without touching the bus and fail calibration.
+void waitForModbusBackoff() {
+  if (lastModbusFailureMs == 0) return;
+  const unsigned long elapsed = millis() - lastModbusFailureMs;
+  if (elapsed < MODBUS_FAILURE_BACKOFF_MS) {
+    delay(MODBUS_FAILURE_BACKOFF_MS - elapsed);
+    feedWatchdog();
+  }
+}
+
 bool calibrateSensorBaseline() {
   // [CALCULATIONS] [SENSOR PROFILE] [HIGH RISK]
   // Baseline and noise-floor values feed every dynamic acceleration result.
@@ -4679,6 +4740,7 @@ bool calibrateSensorBaseline() {
     feedWatchdog();
     if (setupApBlockingStaAssociation()) return false;
     attempts++;
+    waitForModbusBackoff();
     float ax = 0.0f, ay = 0.0f, az = 0.0f;
     if (readSensorAccelerationRaw(ax, ay, az)) {
       sumX += ax; sumY += ay; sumZ += az;
@@ -4722,6 +4784,7 @@ bool calibrateSensorBaseline() {
     feedWatchdog();
     if (setupApBlockingStaAssociation()) return false;
     attempts++;
+    waitForModbusBackoff();
     float ax = 0.0f, ay = 0.0f, az = 0.0f;
     if (readSensorAccelerationRaw(ax, ay, az)) {
       float dx = ax - baselineX;
@@ -5504,6 +5567,8 @@ void feedWatchdog() {
 // Reordering AP start, Preferences/profile load, STA/MQTT setup, UART start,
 // calibration, web service, sensor reads, or broker servicing can reproduce
 // missing-AP, sensor_fault, watchdog, or responsiveness failures.
+#include "unit_sync.h"
+
 void setup() {
 #if defined(SENSOR_ON_PROGRAM_UART_PINS)
   releaseProgrammingUartForModbus();
@@ -5558,6 +5623,7 @@ void setup() {
   // attempt at boot is already instrumented.
   WiFi.onEvent(onWifiEvent);
   startSetupPortal();
+  unitSyncBegin();  // [Athena-4] needs the radio started above
 
   mqttClient.setServer(mqttBroker.c_str(), mqttPort);
   mqttClient.setCallback(mqttMessageReceived);
@@ -5610,6 +5676,10 @@ void setup() {
   baselineCalibrationPending =
     !sensorReadyForCalibration || !calibrateSensorBaseline();
   if (baselineCalibrationPending) {
+    // [Athena-4] Retry after 10 s instead of 60 s. Sensors sharing one supply
+    // with other boards can need longer than the 800 ms boot settle time.
+    lastBaselineCalibrationAttemptMs =
+      millis() - (BASELINE_RETRY_INTERVAL_MS - 10000UL);
     CONTROLLER_LOG_PRINTLN("[Sensor] Baseline calibration deferred until communication is available.");
   }
   mqttDisconnectedSinceMs = millis();
@@ -5848,6 +5918,7 @@ void loop() {
   }
 
   serviceWiFi();
+  unitSyncService();
 
   unsigned long now = millis();
   unsigned long profileSafeIntervalMs = effectiveSensorReadIntervalMs();
