@@ -379,3 +379,6 @@ assert.equal((source.match(/attempts\+\+;\s*waitForModbusBackoff\(\);/g) || []).
 assert.match(source, /noteDecodeReject\("bulkRead acceleration"\)/);
 assert.match(source, /"decodeRejectCount/);
 assert.match(source, /BASELINE_RETRY_INTERVAL_MS - 10000UL/);
+// Athena-4 slot names: a unit board starts with its slot name, not its serial.
+assert.match(source, /if \(ssidWasFactoryDefault\) setupApSsid = unitSyncDefaultApSsid\(\);/);
+assert.match(source, /if \(identificationName\.length\(\) == 0\) identificationName = unitSyncDefaultName\(\);/);

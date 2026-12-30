@@ -86,6 +86,7 @@ source = modbus_overlay["apply_version"](source)
 # sensor-fault audit fixes. The same overlay produced the maintained src/main.cpp.
 athena4_overlay = runpy.run_path(str(project / "scripts" / "athena4_overlay.py"))
 source = athena4_overlay["apply_athena4"](source)
+source = athena4_overlay["apply_slot_names"](source)
 source = athena4_overlay["apply_version"](source)
 staged_main.write_text(source, encoding="utf-8")
 

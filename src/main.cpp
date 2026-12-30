@@ -513,6 +513,8 @@ void unitSyncLocalNetworkSaved(bool networkChanged);
 String unitSyncSaveMessage(bool networkChanged);
 bool unitSyncLoadFactoryProfile(ModbusSensorProfile &profile);
 void appendUnitSyncStatus(String &json, unsigned long now);
+String unitSyncDefaultApSsid();
+String unitSyncDefaultName();
 String sensorProfileJson(const ModbusSensorProfile &profile);
 void generateDeviceId();
 void startSetupPortal();
@@ -1438,7 +1440,9 @@ void generateDeviceId() {
     setupApPass == previousDeviceId || setupApPass == previousSuffix;
 
   deviceId = BUILD_SERIAL_NUMBER;
-  if (ssidWasFactoryDefault) setupApSsid = deviceId;
+  if (ssidWasFactoryDefault) setupApSsid = unitSyncDefaultApSsid();
+  // [Athena-4] A unit board without a saved name shows its slot name.
+  if (identificationName.length() == 0) identificationName = unitSyncDefaultName();
   if (passWasFactoryDefault) setupApPass = SETUP_PIN;
   CONTROLLER_LOG_PRINTLN("[Identity] Firmware serial/device ID: " + deviceId);
 }

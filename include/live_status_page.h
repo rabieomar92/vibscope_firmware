@@ -69,8 +69,10 @@ static const char IVSS_LIVE_STATUS_SCRIPT[] PROGMEM = R"IVSSJS(
       (unit.duplicateSlot ? ' | WARNING: another board uses this slot number' : ''),
       unit.duplicateSlot ? 'bad' : heard === others.length ? 'ok' : 'warn');
     for (const b of unit.boards) {
-      const label = 'Slot ' + b.slot + (b.self ? ' (this board)' : '');
-      if (!b.seen) { field(label, 'not heard yet', 'warn'); continue; }
+      const label = 'Slot ' + b.slot + (b.name ? ' ' + b.name : '') + (b.self ? ' (this board)' : '');
+      if (!b.seen) { field('Slot ' + b.slot, 'not heard yet', 'warn'); continue; }
+      const waiting = rows.get('Slot ' + b.slot);
+      if (waiting && label !== 'Slot ' + b.slot) waiting.hidden = true;
       const stale = !b.self && b.ageMs >= 20000;
       const up = b.uptimeS >= 3600 ? (b.uptimeS / 3600).toFixed(1) + ' h' :
         b.uptimeS >= 60 ? Math.floor(b.uptimeS / 60) + ' min' : b.uptimeS + ' s';

@@ -85,12 +85,13 @@ static void testBeacon() {
   strcpy(b.serial, "TR-2607-12-634318944559");
   strcpy(b.profile, "bx2601a_wz01m");
   strcpy(b.firmware, "Athena-4");
+  memset(b.name, 'N', 32); b.name[32] = '\0';  // longest slot name
   const size_t length = encodeBeacon(b, buffer, sizeof(buffer));
   assert(length > 0 && length + GCM_NONCE_BYTES + GCM_TAG_BYTES <= MAX_FRAGMENT_DATA);
   Beacon out;
   assert(decodeBeacon(buffer, length, out));
   assert(out.slot == 2 && out.slotCount == 4 && out.version == 5 &&
-         strcmp(out.profile, "bx2601a_wz01m") == 0);
+         strcmp(out.profile, "bx2601a_wz01m") == 0 && strcmp(out.name, b.name) == 0);
   b.slot = 5;  // slot beyond the unit size
   const size_t badLength = encodeBeacon(b, buffer, sizeof(buffer));
   assert(!decodeBeacon(buffer, badLength, out));
