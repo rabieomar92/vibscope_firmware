@@ -225,12 +225,18 @@ class FlasherApp:
         band = ttk.Frame(root, style="Navy.TFrame", padding=(pad_x, 18, pad_x, 16))
         band.grid(row=1, column=0, sticky="ew")
         band.columnconfigure(0, weight=1)
-        ttk.Label(band, text="Flash VibScope boards over USB", style="NavyKicker.TLabel").grid(
-            row=0, column=0, sticky="w")
-        ttk.Label(band, text="One firmware. Every board set up in one pass.",
-                  style="NavyTitle.TLabel").grid(row=1, column=0, sticky="w", pady=(2, 0))
+        ttk.Label(band, text="HOW TO FLASH A UNIT", style="NavyKicker.TLabel").grid(row=0, column=0, sticky="w")
+        steps = ttk.Frame(band, style="Navy.TFrame")
+        steps.grid(row=1, column=0, sticky="w", pady=(6, 0))
+        for index, text in enumerate((
+                "Type a unit name. Give each board a name and its sensor profile.",
+                "Optional: enter the site WiFi and MQTT, so the boards connect by themselves.",
+                "Plug board CH1 into USB and press FLASH ALL BOARDS. The window tells you when to move the cable.")):
+            ttk.Label(steps, text=str(index + 1), style="StepNumber.TLabel").grid(row=index, column=0, sticky="nw",
+                                                                                 padx=(0, 10), pady=1)
+            ttk.Label(steps, text=text, style="NavyText.TLabel").grid(row=index, column=1, sticky="w", pady=1)
         stats = ttk.Frame(band, style="Navy.TFrame")
-        stats.grid(row=0, column=1, rowspan=2, sticky="e")
+        stats.grid(row=0, column=1, rowspan=2, sticky="se", padx=(24, 0))
         self.stat_values = {}
         for column, (key, label) in enumerate((("firmware", "firmware"), ("boards", "boards in this unit"),
                                                ("port", "USB port"), ("network", "WiFi and MQTT"))):

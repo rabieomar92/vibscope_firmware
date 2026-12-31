@@ -2988,66 +2988,53 @@ static const char HTML_HEAD[] PROGMEM =
   "<!DOCTYPE html><html><head>"
   "<meta charset='UTF-8'>"
   "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-  "<title>IVSS Setup</title>"
+  "<meta name='theme-color' content='#0b2a45'><title>VibScope Setup</title>"
   "<style>"
   "@font-face{font-family:'JetBrains Mono';src:url('/assets/jetbrains-mono.woff2') format('woff2');font-style:normal;font-weight:400;font-display:swap}"
-  ":root{color-scheme:dark;--bg:#04080b;--panel:#0a141b;--titlebar:#0e1e29;--line:#1c313f;--line-strong:#2c4a5e;"
-       "--text:#d8ecf7;--muted:#7994a8;--accent:#39c1ff;"
-       "--control-bg:#0d5a82;--control-hover:#116d99;--control-active:#083f5c;"
-       "--control-active-text:#fff;--ok:#3ddc84;--warn:#f0b429;--bad:#ff5c5c}"
-  // Flat instrument-panel styling: solid fills only (no gradients, no drop
-  // shadows), square corners throughout, and a solid-color title bar on the
-  // header and on every .section so each configuration block reads as one
-  // self-contained window - the same convention used on avionics/radar
-  // multi-function displays. Sizing still keeps a >=32px control height and
-  // 16px input font (stops iOS auto-zoom on focus) for real touch use.
-  "*{box-sizing:border-box;border-radius:0}"
-  "body{margin:0;min-height:100vh;background:var(--bg);color:var(--text);"
-       "font-family:'JetBrains Mono','Cascadia Mono','SFMono-Regular',Consolas,monospace;"
-       "letter-spacing:0;padding:20px 16px;font-size:15px;line-height:1.5}"
-  ".shell{max-width:780px;margin:0 auto;border:1px solid var(--line-strong);background:var(--panel)}"
-  ".top{padding:16px 20px;background:var(--titlebar);border-bottom:1px solid var(--line-strong);display:flex;justify-content:space-between;gap:12px;align-items:flex-start}"
-  "h1{font-size:18px;line-height:1.3;margin:0 0 4px;color:#fff;font-weight:700;letter-spacing:.03em;text-transform:uppercase}"
-  ".brand-word{font-family:'JetBrains Mono',monospace;font-weight:700}"
-  ".sub{color:var(--muted);margin:0;font-size:12.5px}.lead{color:var(--muted);margin:0;padding:14px 20px 0;font-size:13px;line-height:1.6}"
-  ".badge{border:1px solid var(--line-strong);background:#0a1822;color:var(--accent);padding:5px 10px;font-size:11px;letter-spacing:.05em;text-transform:uppercase;white-space:nowrap}"
-  "form{padding:16px 20px}.section{border:1px solid var(--line-strong);background:var(--panel);margin-bottom:16px}"
-  ".section h2{margin:0;padding:10px 16px;background:var(--titlebar);border-bottom:1px solid var(--line-strong);font-size:12.5px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--text)}"
-  ".section h2::before{content:'';display:inline-block;width:7px;height:7px;background:var(--accent);margin-right:9px;vertical-align:middle}"
-  ".section h2 small{display:block;margin:4px 0 0 16px;color:var(--muted);font-size:11.5px;font-weight:400;letter-spacing:0;text-transform:none;line-height:1.45}"
-  ".grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;padding:16px}.field{min-width:0}"
-  "label{display:block;margin:0 0 6px;font-size:12px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;color:var(--muted)}"
-  "input{width:100%;padding:10px 11px;background:#050c12;color:var(--text);border:1px solid var(--line-strong);"
-       "font:400 15px 'JetBrains Mono','Cascadia Mono',Consolas,monospace;outline:none}"
-  "input[type=file]{padding:8px}input::file-selector-button{margin-right:10px;padding:7px 10px;border:1px solid var(--line-strong);background:#132635;color:var(--text);font-family:'JetBrains Mono',monospace;font-size:12.5px;font-weight:400;cursor:pointer}"
-  "input:focus{border-color:var(--accent)}"
-  "input:disabled{opacity:.45;cursor:not-allowed}"
-  ".hint{margin:8px 0 0;color:var(--muted);font-size:12.5px;line-height:1.6}"
-  ".check{display:flex;gap:10px;align-items:flex-start;min-height:36px;padding:6px 16px;color:var(--muted);font-size:13px;line-height:1.5}"
-  ".check input{width:16px;height:16px;min-width:16px;margin-top:1px;accent-color:var(--accent)}"
-  ".btn{width:100%;min-height:36px;padding:9px 14px;background:var(--control-bg);color:#fff;"
-       "border:1px solid var(--line-strong);cursor:pointer;font-family:'JetBrains Mono',monospace;"
-       "font-size:12.5px;font-weight:700;letter-spacing:.05em;text-transform:uppercase}"
-  ".btn:hover{background:var(--control-hover)}"
-  ".btn:active{background:var(--control-active);color:var(--control-active-text)}"
-  ".btn:disabled{opacity:.55;cursor:wait}"
-  ".err{color:var(--bad);margin:12px 0;font-weight:700}.ok{color:var(--ok);margin:12px 0;font-weight:700}"
-  ".status{padding:16px;display:grid;grid-template-columns:1fr 1fr;gap:10px}.kv{border:1px solid var(--line);border-left:2px solid var(--accent);background:#081119;padding:10px 12px}"
-  ".kv b{display:block;color:var(--muted);font-size:10.5px;text-transform:uppercase;letter-spacing:.07em;margin-bottom:5px}"
-  ".kv span{font-size:13px;color:var(--text);word-break:break-word;display:inline-flex;align-items:center;gap:7px;line-height:1.5}"
-  ".dot{width:8px;height:8px;min-width:8px;background:var(--muted)}.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}"
-  ".upload-state{display:none;margin:0 16px 16px;padding:10px 12px;border:1px solid var(--line-strong);color:var(--muted);font-size:13px;line-height:1.5}"
-  ".upload-state.show{display:block}.upload-state.okay{color:var(--ok);border-color:#215c3d;background:#081b12}.upload-state.bad{color:var(--bad);border-color:#652f36;background:#1c0d10}"
-  ".overlay{position:fixed;inset:0;background:rgba(2,6,9,.92);display:none;align-items:center;justify-content:center;z-index:20;padding:20px}"
-  ".overlay.show{display:flex}.loader-card{width:min(360px,100%);background:var(--panel);border:1px solid var(--line-strong);padding:22px;text-align:center}"
-  // A horizontal scan bar (a solid block sweeping a track) replaces the old
-  // spinning ring - same "still working" signal, no circle, no gradient.
-  ".spinner{width:100%;height:6px;background:#0b161f;border:1px solid var(--line-strong);position:relative;overflow:hidden;margin:0 0 16px}"
-  ".spinner::after{content:'';position:absolute;top:0;left:-30%;width:30%;height:100%;background:var(--accent);animation:scan 1s linear infinite}"
+  ":root{color-scheme:light;--navy:#0b2a45;--blue:#1b5e94;--ink:#12202b;--muted:#51626f;--onnavy:#c5d5e3;--pale:#eaf0f5;--rule:#cfd8e0;--white:#fff;--navy-hover:#123a5e;--ok:#1e7a4c;--warn:#8a5a00;--bad:#a3302a;--sans:'IBM Plex Sans','Segoe UI',system-ui,-apple-system,Roboto,Helvetica,Arial,sans-serif;--cond:'IBM Plex Sans Condensed','IBM Plex Sans','Segoe UI',system-ui,-apple-system,Roboto,Arial,sans-serif;--mono:'JetBrains Mono','Cascadia Mono',ui-monospace,Consolas,monospace}"
+  "*{box-sizing:border-box}"
+  "body{margin:0;min-height:100vh;background:var(--white);color:var(--ink);font-family:var(--sans);font-size:15.5px;line-height:1.55;counter-reset:sec}"
+  "a{color:var(--blue)}a:hover{color:var(--navy)}"
+  ".shell{max-width:880px;margin:0 auto;background:var(--white)}"
+  ".top{background:var(--navy);color:var(--white);padding:22px 24px 20px;display:flex;justify-content:space-between;gap:16px;align-items:flex-end}"
+  "h1{font-family:var(--cond);font-size:28px;line-height:1.15;margin:0 0 6px;color:var(--white);font-weight:600;letter-spacing:-.01em}"
+  ".brand-word{font-family:var(--mono);font-weight:700;letter-spacing:-.04em;margin-right:6px}"
+  ".sub{color:var(--onnavy);margin:0;font-size:13px;font-family:var(--mono);word-break:break-all}"
+  ".lead{color:var(--muted);margin:0;padding:18px 24px 0;font-size:15px;line-height:1.6}"
+  ".badge{border:1px solid rgba(197,213,227,.55);color:var(--onnavy);padding:6px 12px;font-size:11.5px;font-weight:600;letter-spacing:.07em;text-transform:uppercase;white-space:nowrap;border-radius:2px}"
+  "form{padding:8px 24px 28px}"
+  ".section{margin:22px 0 0;background:var(--white)}"
+  ".section h2{margin:0;padding:0 0 8px;border-bottom:1px solid var(--rule);font-family:var(--cond);font-size:21px;font-weight:600;color:var(--navy);letter-spacing:-.005em}"
+  ".section h2::before{counter-increment:sec;content:counter(sec,decimal-leading-zero);font-family:var(--mono);font-size:13px;font-weight:400;color:var(--blue);margin-right:12px;vertical-align:2px}"
+  ".section h2 small{display:block;margin:2px 0 0;color:var(--muted);font-family:var(--sans);font-size:13px;font-weight:400;letter-spacing:0;line-height:1.5}"
+  ".grid{display:grid;grid-template-columns:1fr 1fr;gap:16px 20px;padding:16px 0 4px}.field{min-width:0}"
+  "label{display:block;margin:0 0 6px;font-size:12px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}"
+  "input,select{width:100%;padding:10px 12px;background:var(--white);color:var(--ink);border:1px solid var(--rule);border-radius:2px;font:400 16px var(--sans);outline:none}"
+  "input[type=file]{padding:8px}"
+  "input::file-selector-button{margin-right:10px;padding:7px 12px;border:1px solid var(--rule);border-radius:2px;background:var(--pale);color:var(--navy);font:600 12px var(--sans);letter-spacing:.06em;text-transform:uppercase;cursor:pointer}"
+  "input:focus,select:focus{border-color:var(--blue);box-shadow:0 0 0 1px var(--blue)}"
+  "input:disabled{background:var(--pale);color:#9aa7b2;cursor:not-allowed}"
+  ".hint{margin:8px 0 0;color:var(--muted);font-size:13px;line-height:1.6}"
+  ".check{display:flex;gap:10px;align-items:flex-start;min-height:36px;margin:0;padding:6px 0;color:var(--ink);font-size:14px;font-weight:400;line-height:1.5;letter-spacing:0;text-transform:none}"
+  ".check input{width:17px;height:17px;min-width:17px;margin-top:2px;accent-color:var(--blue)}"
+  ".btn{width:100%;min-height:44px;padding:11px 18px;background:var(--navy);color:var(--white);border:0;border-radius:2px;cursor:pointer;font:600 13px var(--sans);letter-spacing:.07em;text-transform:uppercase}"
+  ".btn:hover{background:var(--navy-hover)}.btn:active{background:var(--blue)}.btn:disabled{opacity:.55;cursor:wait}"
+  ".err{color:var(--bad);margin:14px 0;font-weight:600}.ok{color:var(--ok);margin:14px 0;font-weight:600}"
+  ".status{padding:16px 0 4px;display:grid;grid-template-columns:1fr 1fr;gap:10px}"
+  ".kv{background:var(--pale);border-left:3px solid var(--blue);padding:10px 14px}"
+  ".kv b{display:block;color:var(--muted);font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.07em;margin-bottom:4px}"
+  ".kv span{font-size:14px;color:var(--ink);word-break:break-word;display:inline-flex;align-items:center;gap:8px;line-height:1.5}"
+  ".dot{width:9px;height:9px;min-width:9px;border-radius:50%;background:#9aa7b2}.dot.ok{background:var(--ok)}.dot.warn{background:#c58a00}.dot.bad{background:var(--bad)}"
+  ".upload-state{display:none;margin:0 0 16px;padding:10px 14px;border:1px solid var(--rule);color:var(--muted);font-size:14px;line-height:1.5}"
+  ".upload-state.show{display:block}.upload-state.okay{color:var(--ok);border-color:#a9d3bc;background:#eef7f2}.upload-state.bad{color:var(--bad);border-color:#e3b4b0;background:#fbeceb}"
+  ".overlay{position:fixed;inset:0;background:rgba(11,42,69,.88);display:none;align-items:center;justify-content:center;z-index:20;padding:20px}"
+  ".overlay.show{display:flex}.loader-card{width:min(380px,100%);background:var(--white);border-top:6px solid var(--blue);padding:24px;text-align:center}"
+  ".spinner{width:100%;height:6px;background:var(--pale);position:relative;overflow:hidden;margin:0 0 18px}"
+  ".spinner::after{content:'';position:absolute;top:0;left:-30%;width:30%;height:100%;background:var(--blue);animation:scan 1s linear infinite}"
   "@keyframes scan{0%{left:-30%}100%{left:100%}}"
-  ".loader-title{font-weight:700;font-size:14px;margin-bottom:6px;letter-spacing:.04em;text-transform:uppercase}.loader-text{color:var(--muted);font-size:13px;line-height:1.5}.progress{height:5px;background:#0b161f;border:1px solid var(--line-strong);overflow:hidden;margin-top:16px}.progress span{display:block;width:8%;height:100%;background:var(--accent)}"
-  "@media(max-width:620px){.top{display:block}.badge{display:inline-block;margin-top:10px}.grid{grid-template-columns:1fr}.status{grid-template-columns:1fr}.lead{padding:14px 0 0}}"
-  "@media(max-width:400px){body{padding:14px 10px;font-size:14.5px}.top,form{padding-left:16px;padding-right:16px}.grid,.status{padding:12px}}"
+  ".loader-title{font-family:var(--cond);font-weight:600;font-size:19px;color:var(--navy);margin-bottom:6px}.loader-text{color:var(--muted);font-size:14px;line-height:1.55}"
+  ".progress{height:6px;background:var(--pale);overflow:hidden;margin-top:18px}.progress span{display:block;width:8%;height:100%;background:var(--blue)}"
+  "@media(max-width:620px){.top{display:block;padding:18px 18px 16px}h1{font-size:24px}.badge{display:inline-block;margin-top:12px}.grid,.status{grid-template-columns:1fr}.lead{padding:16px 18px 0}form{padding:4px 18px 24px}}"
   "</style></head><body>";
 
 // =============================================================================
@@ -3081,7 +3068,7 @@ void handleConfig() {
   String html = FPSTR(HTML_HEAD);
   html.reserve(20000);
   html += "<main class='shell'>";
-  html += String("<div class='top'><div><h1><span class='brand-word'>IVSS</span> Setup</h1><p class='sub'>") + htmlEscape(FIRMWARE_NAME) + " v" + htmlEscape(FIRMWARE_VERSION) + " | Device: " + htmlEscape(deviceId) + "</p></div><span class='badge'>Setup online</span></div>";
+  html += String("<div class='top'><div><h1><span class='brand-word'>VibScope</span> Setup</h1><p class='sub'>") + htmlEscape(FIRMWARE_NAME) + " v" + htmlEscape(FIRMWARE_VERSION) + " | Device: " + htmlEscape(deviceId) + "</p></div><span class='badge'>Setup online</span></div>";
   html += "<p class='lead'>Enter your WiFi and MQTT broker below and press Save. Everything else has a working default.</p>";
   html += "<form id='configForm' method='POST' action='/save'>";
   html += "<section class='section' id='liveStatus'><h2>Live Status<small id='liveStatusNote' role='status' aria-live='polite'>Connecting to live status...</small></h2><div class='status'>";
@@ -3134,7 +3121,7 @@ void handleConfig() {
   html += "</div><label class='check'><input id='entEnable' name='ent_enable' type='checkbox' value='1' onchange=\"document.getElementById('entUser').disabled=!this.checked\"" +
           String(wifiEnterpriseUser.length() > 0 ? " checked" : "") +
           ">Use Enterprise (802.1X / PEAP) authentication</label>"
-          "<p class='hint' style='padding:0 16px 12px'>For a corporate/campus network that also asks for a username. Unchecked always means an ordinary network, regardless of what is saved above.</p>";
+          "<p class='hint' style='padding:0 0 12px 27px'>For a corporate/campus network that also asks for a username. Unchecked always means an ordinary network, regardless of what is saved above.</p>";
   html += "<label class='check'><input name='blank_wpass' type='checkbox' value='1'>Save WiFi password as blank (open network).</label>";
   html += "<label class='check'><input name='blank_mpass' type='checkbox' value='1'>Save MQTT password as blank.</label></section>";
   html += "<section class='section'><h2>Device<small>Identity, credentials, and read rate for this unit</small></h2><div class='grid'>";
@@ -3143,7 +3130,7 @@ void handleConfig() {
   html += "<div class='field'><label>Setup AP SSID</label>"
           "<input name='ap_ssid' minlength='1' maxlength='32' value='" +
           htmlEscape(setupApSsid) + "' required>"
-          "<p class='hint'>Default: the full TR serial number. Does not change the Device ID.</p></div>";
+          "<p class='hint'>Default: the slot name given by the VibScope Flasher, or the serial number. Does not change the Device ID.</p></div>";
   html += "<div class='field'><label>Machine Identification Name</label>"
           "<input name='identification_name' maxlength='64' value='" +
           htmlEscape(identificationName) +
@@ -3151,7 +3138,7 @@ void handleConfig() {
           "<p class='hint'>Optional friendly name. The Device ID stays the same.</p></div>";
   html += "<div class='field'><label>Setup AP Password</label>"
           "<input name='ap_pass' type='password' minlength='8' maxlength='63' placeholder='Leave blank to keep current'>"
-          "<p class='hint'>Default: the last 12 digits of the Device ID. 8-63 characters to change it.</p></div>";
+          "<p class='hint'>Default: the unit password given by the VibScope Flasher, or the last 12 characters of the Device ID. 8-63 characters to change it.</p></div>";
   html += "<div class='field'><label>Acquisition Interval (ms)</label>"
           "<input name='poll_ms' type='number' min='" +
           String(ACTIVE_SENSOR_PROFILE.minimumPollIntervalMs) +
@@ -3172,7 +3159,7 @@ void handleConfig() {
           "<p class='hint'>Schema 3 JSON, max 12 KB. Validated before it replaces the active profile.</p></div>"
           "<div class='field'><label>Current Profile</label><input id='currentProfile' value='" +
           htmlEscape(ACTIVE_SENSOR_PROFILE.profileKey) + "' readonly>"
-          "<p class='hint'><a href='/sensor-profile.json' style='color:#39c1ff'>Download current JSON</a></p></div>"
+          "<p class='hint'><a href='/sensor-profile.json' style='color:var(--blue)'>Download current JSON</a></p></div>"
           "</div><div id='profileState' class='upload-state' role='status' aria-live='polite'></div>"
           "<button id='profileButton' class='btn' type='submit'>Upload and Apply Sensor Profile</button>"
           "</section></form>";
@@ -3521,7 +3508,7 @@ void sendProfileUploadFailure(int statusCode, const String &message) {
             "<p class='sub'>The previous sensor profile remains active</p></div>"
             "<span class='badge'>Action required</span></div><form>"
             "<p class='err'>" + htmlEscape(message) + "</p>"
-            "<p><a href='/' style='color:#39c1ff'>Return to setup</a></p>"
+            "<p><a href='/' style='color:var(--blue)'>Return to setup</a></p>"
             "</form></main></body></html>";
     server.send(statusCode, "text/html; charset=UTF-8", html);
   }
@@ -3601,7 +3588,7 @@ void handleProfileUploadComplete() {
             "<span class='badge'>Complete</span></div><form>"
             "<p class='ok'>" + htmlEscape(successMessage) + "</p>"
             "<p class='hint'>The sensor interface will restart and recalibrate automatically.</p>"
-            "<p><a href='/' style='color:#39c1ff'>Return to setup</a></p>"
+            "<p><a href='/' style='color:var(--blue)'>Return to setup</a></p>"
             "</form></main></body></html>";
     server.send(200, "text/html; charset=UTF-8", html);
   }
