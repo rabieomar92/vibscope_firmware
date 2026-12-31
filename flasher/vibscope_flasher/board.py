@@ -23,6 +23,7 @@ SAFE_BAUD = 115200
 
 IDENTITY_LINE = re.compile(r"\[Identity\] Firmware serial/device ID: (\S+)")
 UNIT_LINE = re.compile(r"\[Unit\] Settings: unit (\S+) slot (\d+) of (\d+), name '([^']*)'")
+AP_PASSWORD_LINE = re.compile(r"\[Unit\] Settings: [^\r\n]*setup password (custom|serial)")
 NO_UNIT_LINE = re.compile(r"\[Unit\] (No unit settings[^\r\n]*|Unit settings rejected: [^\r\n]*)")
 PROFILE_LINE = re.compile(r"\[Profile\] (?:Loaded '([^']+)'|No validated uploaded profile; using built-in '([^']+)')")
 
@@ -43,6 +44,7 @@ class BootInfo:
     slot_count: int = 0
     name: str = ""
     profile: str = ""
+    ap_password: str = ""  # "custom", "serial" or "" (older firmware)
     unit_problem: str = ""
     lines: list = field(default_factory=list)
 
@@ -83,6 +85,8 @@ def parse_boot_log(text, info=None):
     if (match := UNIT_LINE.search(text)):
         info.unit, info.name = match.group(1), match.group(4)
         info.slot, info.slot_count = int(match.group(2)), int(match.group(3))
+    if (match := AP_PASSWORD_LINE.search(text)):
+        info.ap_password = match.group(1)
     if (match := NO_UNIT_LINE.search(text)):
         info.unit_problem = match.group(1).strip()
     if (match := PROFILE_LINE.search(text)):

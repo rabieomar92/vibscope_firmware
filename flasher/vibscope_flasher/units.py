@@ -46,6 +46,13 @@ def check_slot_names(slots):
         seen.add(name.lower())
 
 
+def check_ap_password(password):
+    """Empty keeps each board's factory password (its serial's last 12 characters)."""
+    if password and not (8 <= len(password) <= 63 and all(0x20 <= ord(c) <= 0x7E for c in password)):
+        raise UnitError("The setup WiFi password must be 8-63 characters: letters, digits, "
+                        "spaces or symbols (no accented letters), or empty to use each board's serial.")
+
+
 def check_network(network):
     """Same rules as the board's setup page."""
     def size(field):
@@ -149,6 +156,13 @@ class Store:
         return sorted(p.stem for p in self.units_dir.glob("*.json")
                       if not p.name.endswith((".flash-log.json", ".network.json")))
 
+    def read_ap_password(self, unit):
+        try:
+            document = json.loads(self.unit_file(unit).read_text(encoding="utf-8"))
+            return str(document.get("setupApPassword", "")) if isinstance(document, dict) else ""
+        except (OSError, ValueError):
+            return ""
+
     def read_unit(self, unit):
         """Return (customer, {slot: {"name", "profile"}})."""
         path = self.unit_file(unit)
@@ -188,9 +202,10 @@ class Store:
                 raise UnitError(f"Give slot {slot} a name of 32 characters at most.")
         check_slot_names(slots)
 
-    def save_unit(self, unit, slots, customer=""):
+    def save_unit(self, unit, slots, customer="", ap_password=""):
         self.check_unit(unit, slots)
-        document = {"unit": unit, "customer": customer,
+        check_ap_password(ap_password)
+        document = {"unit": unit, "customer": customer, "setupApPassword": ap_password,
                     "slots": {str(s): {"name": slots[s]["name"], "profile": slots[s]["profile"]}
                               for s in sorted(slots)}}
         self._write_json(self.unit_file(unit), document)

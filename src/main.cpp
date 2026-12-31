@@ -271,7 +271,8 @@ const uint32_t      RUNTIME_CPU_FREQUENCY_MHZ    = 80;    // lower CPU power; AP
 // ---------------------------------------------------------------------------
 // The 12-digit serial suffix is the factory WPA2 setup credential.
 // Changing this affects field access to every provisioned controller.
-#define SETUP_PIN (vibscopeChipSuffix())  // [Athena-4] factory setup AP password
+const char *unitSyncFactoryApPassword();  // include/unit_sync.h
+#define SETUP_PIN (unitSyncFactoryApPassword())  // [Athena-4] factory setup AP password
 
 // ---------------------------------------------------------------------------
 // [MQTT] Packet and raw-window constants [HIGH RISK]

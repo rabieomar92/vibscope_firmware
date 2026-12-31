@@ -110,3 +110,16 @@ def test_crc_matches_zlib():
     # Firmware unit_settings.h crc32 is checked against zlib via the round trip;
     # this pins the standard check value as well.
     assert zlib.crc32(b"123456789") == 0xCBF43926
+
+
+def test_setup_ap_password(driver, tmp_path):
+    image = si.build("VS4-001", 1, 4, "A", KEY, PROFILE, None, 1, ap_password="Vib Scope#2026")
+    assert parse_with_firmware(driver, tmp_path, image)["apPassword"] == "Vib Scope#2026"
+    assert "apPassword" not in parse_with_firmware(driver, tmp_path, si.build("VS4-001", 1, 4, "A", KEY))
+    base = [(1, b"VS4-001"), (2, b"\x01"), (3, b"\x01"), (5, KEY)]
+    for bad in (b"short", b"x" * 64, b"caf\xc3\xa9 latte"):
+        assert parse_with_firmware(driver, tmp_path, _image(base + [(8, bad)]))["error"] == \
+            "setup AP password is not valid"
+    for bad in ("short", "x" * 64, "caf\u00e9 latte"):
+        with pytest.raises(si.SettingsError):
+            si.build("VS4-001", 1, 1, "", KEY, ap_password=bad)

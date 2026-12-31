@@ -307,3 +307,27 @@ def test_real_firmware_boot_logs():
     assert single.unit == "" and single.unit_problem.startswith("No unit settings")
     damaged = board.parse_boot_log((DATA / "emulator-boot-damaged.log").read_text())
     assert damaged.unit == "" and "checksum does not match" in damaged.unit_problem
+
+
+def test_setup_ap_password_rules_and_storage(store):
+    units.check_ap_password("")
+    units.check_ap_password("12345678")
+    for bad in ("1234567", "x" * 64, "caf\u00e9-latte"):
+        with pytest.raises(units.UnitError, match="setup WiFi password"):
+            units.check_ap_password(bad)
+    store.save_unit("VS4-001", slots("witmotion_wtvb01"), ap_password="Plant#2026")
+    assert store.read_ap_password("VS4-001") == "Plant#2026"
+    assert store.read_unit("VS4-001")[1][1]["profile"] == "witmotion_wtvb01"
+    with pytest.raises(units.UnitError):
+        store.save_unit("VS4-001", slots("witmotion_wtvb01"), ap_password="short")
+
+
+def test_job_writes_and_checks_setup_password(monkeypatch):
+    fake = FakeBoard(monkeypatch, after=BOOT_LOG.replace("profile yes, network no.",
+                                                         "profile yes, network no, setup password custom."))
+    result = job.run(make_job(ap_password="Plant#2026"), FW, REPORT, threading.Event())
+    assert result.verified and fake.written[settings_image.TAG_AP_PASSWORD] == b"Plant#2026"
+    FakeBoard(monkeypatch, after=BOOT_LOG.replace("profile yes, network no.",
+                                                  "profile yes, network no, setup password serial."))
+    result = job.run(make_job(ap_password="Plant#2026"), FW, REPORT, threading.Event())
+    assert result.ok and not result.verified and "serial setup WiFi password" in result.warnings[0]

@@ -20,6 +20,7 @@ int main(int argc, char **argv) {
   }
   std::printf("unit=%s\nslot=%u\ncount=%u\nname=%s\nkey0=%02x\nkey31=%02x\n", s.unitId,
               (unsigned)s.slot, (unsigned)s.slotCount, s.slotName, s.key[0], s.key[31]);
+  if (s.apPassword[0]) std::printf("apPassword=%s\n", s.apPassword);
   if (s.profileLength) {
     std::printf("profile=");
     std::fwrite(data.data() + s.profileOffset, 1, s.profileLength, stdout);

@@ -208,9 +208,18 @@ class FlasherApp:
         self.save_button = ttk.Button(top, text="Save", command=self.save_clicked)
         self.save_button.grid(row=0, column=7, padx=(16, 0))
         top.columnconfigure(8, weight=1)
+        self.ap_password = tk.StringVar()
+        password_row = ttk.Frame(unit_box)
+        password_row.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        ttk.Label(password_row, text="Setup WiFi password").grid(row=0, column=0, sticky="w")
+        self.ap_password_entry = SecretEntry(password_row, self.ap_password, width=26)
+        self.ap_password_entry.grid(row=0, column=1, sticky="w", padx=(6, 8))
+        ttk.Label(password_row, text="Password of every board's setup WiFi, 8-63 characters. "
+                                     "Leave empty to use each board's serial (last 12 characters).",
+                  style="Hint.TLabel").grid(row=0, column=2, sticky="w")
 
         table = ttk.Frame(unit_box)
-        table.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        table.grid(row=2, column=0, sticky="ew", pady=(8, 0))
         for column, weight in ((1, 3), (2, 3), (3, 2), (4, 2)):
             table.columnconfigure(column, weight=weight)
         for column, text in enumerate(("Slot", "Name (setup WiFi and dashboard)", "Sensor profile",
@@ -447,6 +456,7 @@ class FlasherApp:
         self.loaded_unit = None
         self.unit.set(f"VS4-{number:03d}")
         self.customer.set("")
+        self.ap_password.set("")
         self.slot_count.set(4)
         profiles = self.store.list_profiles()
         default_profile = "witmotion_wtvb01" if "witmotion_wtvb01" in profiles else (profiles[0] if profiles else "")
@@ -472,6 +482,7 @@ class FlasherApp:
             return
         self.loaded_unit = unit
         self.customer.set(customer)
+        self.ap_password.set(self.store.read_ap_password(unit))
         self.slot_count.set(len(slots))
         flashes = self.store.last_flashes(unit)
         for row in self.rows:
@@ -530,6 +541,7 @@ class FlasherApp:
             slots[row.slot] = {"name": name or units.default_slot_name(unit, row.slot),
                                "profile": row.profile.get().strip()}
         self.store.check_unit(unit, slots)
+        units.check_ap_password(self.ap_password.get())
         network = {field: self.net[field].get() for field in units.NETWORK_FIELDS}
         network["port"] = network["port"].strip()
         enabled = self.net_enabled.get()
@@ -540,7 +552,7 @@ class FlasherApp:
     def save(self):
         """Check and save the unit and network files. Returns the collected values."""
         unit, customer, slots, network, enabled = self.collect()
-        self.store.save_unit(unit, slots, customer)
+        self.store.save_unit(unit, slots, customer, self.ap_password.get())
         saved_network = None
         if enabled or self.store.network_file(unit).exists():
             saved_network = self.store.save_network(unit, network, enabled)
@@ -618,6 +630,7 @@ class FlasherApp:
             except tk.TclError:
                 pass
         self.count_box.configure(state="readonly" if editable else "disabled")
+        self.ap_password_entry.set_state(editable)
         self.net_check.configure(state="normal" if editable else "disabled")
         for row in self.rows:
             row.set_editable(editable, self.firmware is not None)
@@ -674,6 +687,7 @@ class FlasherApp:
             "unit": unit, "slots": list(slots), "index": 0, "count": len(all_slots), "key": key,
             "all_slots": all_slots, "profiles": profiles, "network": network, "revision": revision,
             "ask_each": ask_each, "results": {}, "confirmed": set(), "started": time.monotonic(),
+            "ap_password": self.ap_password.get(),
         }
         self.cancel.clear()
         self.set_busy(True)
@@ -722,6 +736,7 @@ class FlasherApp:
             port=port, unit=state["unit"], slot=slot, slot_count=state["count"], name=entry["name"],
             key=state["key"], profile_name=entry["profile"], profile_key=profile_key,
             profile_text=profile_text, network=state["network"], network_revision=state["revision"],
+            ap_password=state["ap_password"],
             check_current=bool(self.check_current.get()), confirmed_mismatch=slot in state["confirmed"])
         row = self.rows[slot - 1]
         row.set_status("flashing\u2026", "busy")
@@ -855,7 +870,7 @@ class FlasherApp:
         self.stage.set(f"Done: {len(done)} of {len(state['slots'])} board(s) flashed." if done else "Stopped.")
         self.log("Summary:\n" + summary)
         if len(state["slots"]) > 1 or not done:
-            SummaryDialog(self.root, state["unit"], summary, bool(state["network"]))
+            SummaryDialog(self.root, state["unit"], summary, bool(state["network"]), bool(state["ap_password"]))
 
     def stop_clicked(self):
         if not self.busy():
@@ -956,7 +971,7 @@ class FailureDialog(_Dialog):
 class SummaryDialog(_Dialog):
     cancel_value = "close"
 
-    def __init__(self, parent, unit, summary, networked):
+    def __init__(self, parent, unit, summary, networked, custom_password=False):
         super().__init__(parent, f"{unit}: flashing finished")
         ttk.Label(self.body, text=f"{unit}", style="Title.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(self.body, text="Write the serial numbers on the boards' labels.",
@@ -969,7 +984,10 @@ class SummaryDialog(_Dialog):
         next_step = ("Power the whole unit: the boards join the WiFi by themselves." if networked else
                      "Power the whole unit, join ONE board's setup WiFi and save WiFi and MQTT there; "
                      "the other boards copy the settings.")
-        ttk.Label(self.body, text=next_step, wraplength=520, justify="left").grid(row=3, column=0, sticky="w", pady=(8, 0))
+        password = ("Setup WiFi password: the one you set in the flasher." if custom_password else
+                    "Setup WiFi password: the last 12 characters of each board's serial.")
+        ttk.Label(self.body, text=next_step + "\n" + password, wraplength=520,
+                  justify="left").grid(row=3, column=0, sticky="w", pady=(8, 0))
         self.summary = summary
         row = ttk.Frame(self.body)
         row.grid(row=10, column=0, sticky="e", pady=(14, 0))
