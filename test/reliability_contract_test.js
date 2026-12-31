@@ -80,7 +80,7 @@ assert.doesNotMatch(source, /requestAuthentication|SETUP_AP_WINDOW_MS/);
 assert.match(source, /IPAddress\s+setupApIp\(192,\s*168,\s*4,\s*1\)/);
 // Athena-4 standalone flashing: serial and setup AP password come from the chip MAC.
 assert.match(source, /#include "chip_identity.h"\s*#define BUILD_SERIAL_NUMBER \(vibscopeChipSerial\(\)\)/);
-assert.match(source, /#define SETUP_PIN \(vibscopeChipSuffix\(\)\)/);
+assert.match(source, /const char \*unitSyncFactoryApPassword\(\);[^\n]*\n#define SETUP_PIN \(unitSyncFactoryApPassword\(\)\)/);
 assert.doesNotMatch(source, /=\s*IVSS_BUILD_SERIAL;|=\s*IVSS_BUILD_SUFFIX;/);
 assert.match(source, /ACTIVE_SENSOR_PROFILE\.frequencyFields/);
 assert.match(source, /StaticJsonDocument<12288>\s+profileJsonDocument/);

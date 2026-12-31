@@ -27,6 +27,7 @@ TAG_SLOT_NAME = 4
 TAG_KEY = 5
 TAG_PROFILE = 6
 TAG_NETWORK = 7
+TAG_AP_PASSWORD = 8
 
 # Field limits from unitsync::NetworkConfig (bytes, UTF-8).
 NETWORK_LIMITS = (("ssid", 32), ("password", 64), ("enterpriseUser", 127),
@@ -74,8 +75,13 @@ def encode_network(network, revision):
     return out + struct.pack("<H", port)
 
 
+def ap_password_ok(password):
+    """WPA2 passphrase rule, as the board's setup page: 8-63 printable ASCII."""
+    return 8 <= len(password) <= 63 and all(0x20 <= ord(c) <= 0x7E for c in password)
+
+
 def build(unit_id, slot, slot_count, slot_name, key, profile_text=None,
-          network=None, network_revision=1):
+          network=None, network_revision=1, ap_password=""):
     """Return the settings image (bytes) for one board."""
     if not _text_ok(unit_id, 32):
         raise SettingsError("unit id must be 1-32 printable ASCII characters")
@@ -95,6 +101,10 @@ def build(unit_id, slot, slot_count, slot_name, key, profile_text=None,
         payload += _record(TAG_PROFILE, profile_text.encode("utf-8"))
     if network:
         payload += _record(TAG_NETWORK, encode_network(network, network_revision))
+    if ap_password:
+        if not ap_password_ok(ap_password):
+            raise SettingsError("setup WiFi password must be 8-63 printable ASCII characters")
+        payload += _record(TAG_AP_PASSWORD, ap_password.encode("ascii"))
     image = HEADER.pack(MAGIC, FORMAT, 0, len(payload), zlib.crc32(payload) & 0xFFFFFFFF) + payload
     if len(image) > PARTITION_SIZE:
         raise SettingsError(f"settings are {len(image)} bytes; the partition holds {PARTITION_SIZE}")

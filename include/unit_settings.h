@@ -14,7 +14,8 @@
 //   offset 16  payload: records of { u8 tag, u16 length, value[length] }
 //
 // Records: 1 unit id, 2 slot, 3 slot count, 4 slot name, 5 unit key (32 bytes),
-// 6 sensor profile JSON, 7 network settings (unitsync::encodeConfig bytes).
+// 6 sensor profile JSON, 7 network settings (unitsync::encodeConfig bytes),
+// 8 setup AP password (optional; 8-63 printable ASCII, the WPA2 rule).
 // Unknown tags are skipped so later flashers can add records.
 //
 // Host-testable: no Arduino or ESP-IDF headers.
@@ -40,6 +41,7 @@ constexpr uint8_t TAG_SLOT_NAME = 4;
 constexpr uint8_t TAG_KEY = 5;
 constexpr uint8_t TAG_PROFILE = 6;
 constexpr uint8_t TAG_NETWORK = 7;
+constexpr uint8_t TAG_AP_PASSWORD = 8;
 
 struct UnitSettings {
   bool valid;
@@ -48,6 +50,7 @@ struct UnitSettings {
   uint8_t slotCount;
   char slotName[33];
   uint8_t key[32];
+  char apPassword[64];  // empty: the board's factory password (serial digits)
   bool hasNetwork;
   NetworkConfig network;
   uint32_t profileOffset;  // from the start of the image; 0 = no profile
@@ -146,6 +149,13 @@ inline bool parseSettings(const uint8_t *image, size_t length, UnitSettings &out
         if (size == 0) problem = "sensor profile is empty";
         else { out.profileOffset = (uint32_t)offset; out.profileLength = size; }
         break;
+      case TAG_AP_PASSWORD: {
+        bool printable = size >= 8 && size <= 63;
+        for (size_t i = 0; printable && i < size; i++) printable = value[i] >= 0x20 && value[i] <= 0x7E;
+        if (!printable) problem = "setup AP password is not valid";
+        else { memcpy(out.apPassword, value, size); out.apPassword[size] = '\0'; }
+        break;
+      }
       case TAG_NETWORK:
         if (!decodeConfig(value, size, out.network)) problem = "network settings are not valid";
         else out.hasNetwork = true;

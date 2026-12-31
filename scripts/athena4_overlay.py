@@ -240,3 +240,15 @@ def apply_chip_serial(source):
         source,
         'const char *SETUP_PIN    = IVSS_BUILD_SUFFIX;',
         '#define SETUP_PIN (vibscopeChipSuffix())  // [Athena-4] factory setup AP password')
+
+
+def apply_unit_ap_password(source):
+    """The flasher can set each unit's setup AP password (unit settings record
+    8). Without one, the factory password stays the serial's 12 digits."""
+    if "unitSyncFactoryApPassword" in source:
+        return source
+    return _replace(
+        source,
+        '#define SETUP_PIN (vibscopeChipSuffix())  // [Athena-4] factory setup AP password',
+        'const char *unitSyncFactoryApPassword();  // include/unit_sync.h\n'
+        '#define SETUP_PIN (unitSyncFactoryApPassword())  // [Athena-4] factory setup AP password')

@@ -88,6 +88,7 @@ source = athena4_overlay["apply_athena4"](source)
 source = athena4_overlay["apply_slot_names"](source)
 source = athena4_overlay["apply_factory_network"](source)
 source = athena4_overlay["apply_chip_serial"](source)
+source = athena4_overlay["apply_unit_ap_password"](source)
 source = athena4_overlay["apply_version"](source)
 staged_main.write_text(source, encoding="utf-8")
 

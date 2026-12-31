@@ -12,7 +12,9 @@ the board's USB chip (CP210x or CH340), which Windows normally installs by itsel
 2. **Unit and boards**: type a unit name (for example `VS4-001`) or pick an
    existing one, set the number of boards, then give each board a name and a
    sensor profile. The name is the board's setup WiFi name and its name on the
-   dashboard.
+   dashboard. Optionally set the **Setup WiFi password**: the password
+   of every board's setup WiFi (8-63 characters). Leave it empty to use each
+   board's serial (its last 12 characters) as before.
 3. **WiFi and MQTT** (optional): tick the box and fill in the site WiFi and the
    MQTT broker. Every board then connects by itself after flashing. Leave it
    unticked to set WiFi and MQTT later on one board's setup page; the other
@@ -34,14 +36,17 @@ right unit, slot, name and profile.
 Every board gets the same firmware. The flasher erases the whole chip, writes
 the firmware, and writes the board's own settings into the 64 KB `unitcfg`
 flash area: unit name, slot number and count, slot name, the unit key, the
-sensor profile and the optional WiFi/MQTT settings. See
+sensor profile, the optional WiFi/MQTT settings and the optional setup WiFi
+password. See
 `include/unit_settings.h` for the exact format.
 
 A board's serial number is `TR-2607-12-` followed by its chip's MAC address
 (12 hexadecimal digits, for example `TR-2607-12-246F28AABBCC`). It is unique,
 and it stays the same when the board is flashed again, so the dashboard keeps
-the device's history. The last 12 digits are also the factory password of the
-board's setup WiFi.
+the device's history. Unless you set a setup WiFi password in the flasher, the
+last 12 characters of the serial are the password of the board's setup WiFi.
+A password changed later on a board's setup page is kept until the board is
+flashed again.
 
 ## Your data: back it up
 

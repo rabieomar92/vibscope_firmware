@@ -24,6 +24,7 @@ class SlotJob:
     profile_text: str
     network: dict = None
     network_revision: int = 1
+    ap_password: str = ""
     check_current: bool = True
     confirmed_mismatch: bool = False
 
@@ -53,7 +54,8 @@ def run(job, firmware, report, cancel):
 
     try:
         image = settings_image.build(job.unit, job.slot, job.slot_count, job.name, job.key,
-                                     job.profile_text, job.network, job.network_revision)
+                                     job.profile_text, job.network, job.network_revision,
+                                     job.ap_password)
 
         # 1. What does this board run now? A different sensor profile usually
         #    means the sensor was swapped in the field; ask before overwriting.
@@ -128,6 +130,10 @@ def run(job, firmware, report, cancel):
         elif booted.unit != job.unit or booted.slot != job.slot or booted.name != job.name:
             result.warnings.append(f"The board reports {booted.unit or '?'} slot {booted.slot} "
                                    f"'{booted.name}', expected {job.unit} slot {job.slot} '{job.name}'.")
+        expected_password = "custom" if job.ap_password else "serial"
+        if booted.ap_password and booted.ap_password != expected_password:
+            result.warnings.append(f"The board reports a {booted.ap_password} setup WiFi password, "
+                                   f"expected {expected_password}.")
         if booted.profile and booted.profile != job.profile_key:
             result.warnings.append(f"The board runs profile '{booted.profile}', expected '{job.profile_key}'.")
         result.verified = not result.warnings and bool(booted.unit and booted.profile)

@@ -91,9 +91,12 @@ def test_window_flashes_a_whole_unit(app, monkeypatch, tmp_path):
     app.net["ssid"].set("Plant WiFi")
     app.net["password"].set("supersecret")
     app.net["broker"].set("192.168.1.20")
+    app.ap_password.set("Plant#2026")
     app.flash_all()
     pump(app)
     assert app.answers["connect"] == [1, 2]
+    assert all(image[8] == b"Plant#2026" for image in written)
+    assert app.store.read_ap_password("VS4-001") == "Plant#2026"
     assert [row.status.get() for row in app.visible_rows()] == ["flashed and checked"] * 2
     assert app.rows[0].serial.get() == "TR-2607-12-246F28AABBCC"
     assert len(written) == 2 and written[1][4] == b"Pump B drive end" and 7 in written[0]
@@ -159,3 +162,17 @@ def test_window_confirm_overwrite_does_not_ask_to_reconnect(app, monkeypatch):
     assert len(questions) == 1 and "VS4-009" in questions[0]
     assert app.answers["connect"] == [1]  # asked to connect once, not again after the answer
     assert fake.written is not None and app.rows[0].status.get() == "flashed and checked"
+
+
+
+def test_window_rejects_short_setup_password(app, monkeypatch):
+    fake = FakeBoard(monkeypatch)
+    errors = []
+    monkeypatch.setattr(gui.messagebox, "showerror", lambda title, text, **k: errors.append(text))
+    app.unit.set("VS4-005")
+    app.slot_count.set(1)
+    app.on_slot_count()
+    app.rows[0].profile.set("witmotion_wtvb01")
+    app.ap_password.set("short")
+    app.flash_all()
+    assert errors and "setup WiFi password" in errors[-1] and fake.written is None and not app.busy()

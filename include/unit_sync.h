@@ -26,6 +26,7 @@
 #include <Arduino.h>
 #include "unit_sync_protocol.h"
 #include "unit_settings.h"
+#include "chip_identity.h"
 
 // Builds with the sensor on the programming UART must not print to Serial.
 #if defined(CONTROLLER_LOG_PRINTLN)
@@ -98,10 +99,10 @@ bool active() {
     return false;
   }
   settingsProblem = "";
-  UNIT_LOG_PRINTF("[Unit] Settings: unit %s slot %u of %u, name '%s', profile %s, network %s.\n",
+  UNIT_LOG_PRINTF("[Unit] Settings: unit %s slot %u of %u, name '%s', profile %s, network %s, setup password %s.\n",
                   settings.unitId, (unsigned)settings.slot, (unsigned)settings.slotCount,
                   settings.slotName, settings.profileLength ? "yes" : "no",
-                  settings.hasNetwork ? "yes" : "no");
+                  settings.hasNetwork ? "yes" : "no", settings.apPassword[0] ? "custom" : "serial");
   return true;
 }
 const uint8_t BROADCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -804,6 +805,14 @@ void unitSyncApplyFactoryNetwork() {
 String unitSyncDefaultApSsid() {
   using namespace unitsync_device;
   return active() ? String(settings.slotName) : deviceId;
+}
+
+// Factory setup AP password: the one given at flashing, else the last 12
+// characters of the serial. A password saved on the setup page is kept until
+// the next flash (the flasher erases the chip).
+const char *unitSyncFactoryApPassword() {
+  using namespace unitsync_device;
+  return active() && settings.apPassword[0] ? settings.apPassword : vibscopeChipSuffix();
 }
 
 String unitSyncDefaultName() {
