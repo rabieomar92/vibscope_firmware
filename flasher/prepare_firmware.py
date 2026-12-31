@@ -81,6 +81,8 @@ def make_icon(path):
     try:
         from PIL import Image, ImageDraw
     except ImportError:
+        if "--require-icon" in sys.argv:
+            raise SystemExit("Pillow is needed for the program icon: pip install pillow")
         print("Pillow not installed: no icon (optional).")
         return
     size = 256
@@ -100,6 +102,7 @@ def make_icon(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--no-build", action="store_true", help="use the existing PlatformIO build")
+    parser.add_argument("--require-icon", action="store_true", help="fail if the icon cannot be made")
     args = parser.parse_args()
     if not args.no_build:
         run(["pio", "run", "-e", ENV])
