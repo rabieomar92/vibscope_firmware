@@ -1,0 +1,1023 @@
+"""The VibScope Unit Flasher window (Tkinter, no extra packages).
+
+Threading rule: only the Tk main thread touches widgets. A flash runs on one
+worker thread at a time and reports through a queue that the main thread
+drains every 50 ms. Settings are checked and saved before any board is
+touched; editing is locked while a board is being flashed.
+"""
+
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import traceback
+from datetime import datetime
+from tkinter import filedialog, messagebox, ttk
+
+from . import APP_NAME, APP_VERSION, board, firmware as firmware_mod, job as job_mod, paths, units
+
+MAX_SLOTS = units.MAX_SLOTS
+POLL_MS = 50
+
+STATUS_STYLES = {
+    "idle": "Idle.Status.TLabel",
+    "busy": "Busy.Status.TLabel",
+    "ok": "Ok.Status.TLabel",
+    "warn": "Warn.Status.TLabel",
+    "fail": "Fail.Status.TLabel",
+}
+
+
+# --- small widgets ----------------------------------------------------------------
+
+class SecretEntry(ttk.Frame):
+    """A password entry with a Show toggle."""
+
+    def __init__(self, parent, variable, width=24):
+        super().__init__(parent)
+        self.entry = ttk.Entry(self, textvariable=variable, show="\u2022", width=width)
+        self.entry.grid(row=0, column=0, sticky="ew")
+        self.shown = tk.BooleanVar(value=False)
+        self.toggle = ttk.Checkbutton(self, text="Show", variable=self.shown, command=self._update,
+                                      style="Small.TCheckbutton")
+        self.toggle.grid(row=0, column=1, padx=(6, 0))
+        self.columnconfigure(0, weight=1)
+
+    def _update(self):
+        self.entry.configure(show="" if self.shown.get() else "\u2022")
+
+    def set_state(self, enabled):
+        state = "normal" if enabled else "disabled"
+        self.entry.configure(state=state)
+        self.toggle.configure(state=state)
+
+
+class SlotRow:
+    def __init__(self, app, parent, slot, row):
+        self.slot = slot
+        self.name = tk.StringVar()
+        self.profile = tk.StringVar()
+        self.status = tk.StringVar(value="")
+        self.serial = tk.StringVar(value="")
+        self.number = ttk.Label(parent, text=str(slot), width=3, anchor="center", style="Slot.TLabel")
+        self.name_entry = ttk.Entry(parent, textvariable=self.name, width=22)
+        self.profile_box = ttk.Combobox(parent, textvariable=self.profile, state="readonly", width=26)
+        self.status_label = ttk.Label(parent, textvariable=self.status, width=24, style=STATUS_STYLES["idle"])
+        self.serial_entry = ttk.Entry(parent, textvariable=self.serial, width=25, state="readonly")
+        self.button = ttk.Button(parent, text="Flash", width=7, command=lambda: app.flash_slots([slot]))
+        pad = dict(padx=4, pady=3)
+        self.number.grid(row=row, column=0, **pad)
+        self.name_entry.grid(row=row, column=1, sticky="ew", **pad)
+        self.profile_box.grid(row=row, column=2, sticky="ew", **pad)
+        self.status_label.grid(row=row, column=3, sticky="w", **pad)
+        self.serial_entry.grid(row=row, column=4, sticky="ew", **pad)
+        self.button.grid(row=row, column=5, **pad)
+        self.widgets = (self.number, self.name_entry, self.profile_box, self.status_label,
+                        self.serial_entry, self.button)
+
+    def show(self, visible):
+        for widget in self.widgets:
+            if visible:
+                widget.grid()
+            else:
+                widget.grid_remove()
+
+    def set_status(self, text, kind="idle"):
+        self.status.set(text)
+        self.status_label.configure(style=STATUS_STYLES[kind])
+
+    def set_editable(self, enabled, can_flash):
+        self.name_entry.configure(state="normal" if enabled else "disabled")
+        self.profile_box.configure(state="readonly" if enabled else "disabled")
+        self.button.configure(state="normal" if enabled and can_flash else "disabled")
+
+
+# --- the application ----------------------------------------------------------------
+
+class FlasherApp:
+    def __init__(self, root):
+        self.root = root
+        self.prefs = paths.Preferences()
+        self.store = units.Store(self.prefs.data_dir())
+        self.events = queue.Queue()
+        self.cancel = threading.Event()
+        self.worker = None
+        self.run_state = None  # dict while a flash run is in progress
+        self.loaded_unit = None
+        self.firmware = None
+        self.firmware_problem = ""
+        self.log_file = None
+
+        self._setup_style()
+        self._build()
+        self._load_firmware()
+        self._open_log_file()
+        self.refresh_units()
+        self.refresh_ports()
+        last = self.prefs.get("lastUnit")
+        if last and last in self.store.list_units():
+            self.unit.set(last)
+            self.load_unit()
+        else:
+            self.new_unit()
+        self.set_busy(False)
+        self.root.after(POLL_MS, self._poll_events)
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    # --- look ------------------------------------------------------------------
+
+    def _setup_style(self):
+        style = ttk.Style(self.root)
+        for theme in ("vista", "winnative", "clam"):
+            if theme in style.theme_names():
+                style.theme_use(theme)
+                break
+        base = ("Segoe UI", 10) if sys.platform == "win32" else ("TkDefaultFont", 10)
+        self.mono = ("Consolas", 9) if sys.platform == "win32" else ("TkFixedFont", 9)
+        style.configure("Title.TLabel", font=(base[0], 15, "bold"))
+        style.configure("Sub.TLabel", foreground="#5f6368")
+        style.configure("Hint.TLabel", foreground="#5f6368")
+        style.configure("Head.TLabel", font=(base[0], 9, "bold"), foreground="#3c4043")
+        style.configure("Slot.TLabel", font=(base[0], 10, "bold"))
+        style.configure("Small.TCheckbutton", font=(base[0], 9))
+        style.configure("Banner.TLabel", foreground="#ffffff", background="#b3261e", padding=(10, 6))
+        style.configure("Accent.TButton", font=(base[0], 10, "bold"))
+        style.configure("Idle.Status.TLabel", foreground="#5f6368")
+        style.configure("Busy.Status.TLabel", foreground="#0b57d0")
+        style.configure("Ok.Status.TLabel", foreground="#146c2e")
+        style.configure("Warn.Status.TLabel", foreground="#8a5300")
+        style.configure("Fail.Status.TLabel", foreground="#b3261e")
+        style.configure("Stage.TLabel", font=(base[0], 10, "bold"))
+
+    # --- layout ------------------------------------------------------------------
+
+    def _build(self):
+        root = self.root
+        root.title(f"{APP_NAME} {APP_VERSION}")
+        root.minsize(980, 680)
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(4, weight=1)
+        outer = dict(padx=12, sticky="nsew")
+
+        # Header
+        header = ttk.Frame(root)
+        header.grid(row=0, column=0, pady=(10, 4), **outer)
+        header.columnconfigure(1, weight=1)
+        ttk.Label(header, text=APP_NAME, style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        self.firmware_label = ttk.Label(header, text="", style="Sub.TLabel")
+        self.firmware_label.grid(row=0, column=1, sticky="e")
+        folder = ttk.Frame(header)
+        folder.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+        folder.columnconfigure(1, weight=1)
+        ttk.Label(folder, text="Data folder:", style="Sub.TLabel").grid(row=0, column=0, sticky="w")
+        self.data_label = ttk.Label(folder, text="", style="Sub.TLabel")
+        self.data_label.grid(row=0, column=1, sticky="w", padx=(6, 0))
+        ttk.Button(folder, text="Open", width=7, command=self.open_data_folder).grid(row=0, column=2, padx=(6, 0))
+        ttk.Button(folder, text="Change\u2026", width=9, command=self.change_data_folder).grid(row=0, column=3, padx=(6, 0))
+
+        self.banner = ttk.Label(root, text="", style="Banner.TLabel", wraplength=900)
+        self.banner.grid(row=1, column=0, pady=(4, 0), **outer)
+        self.banner.grid_remove()
+
+        # 1. Unit and slots
+        unit_box = ttk.LabelFrame(root, text=" 1  Unit and boards ", padding=(10, 6))
+        unit_box.grid(row=2, column=0, pady=(8, 4), **outer)
+        unit_box.columnconfigure(0, weight=1)
+        top = ttk.Frame(unit_box)
+        top.grid(row=0, column=0, sticky="ew")
+        self.unit = tk.StringVar()
+        self.customer = tk.StringVar()
+        self.slot_count = tk.IntVar(value=4)
+        ttk.Label(top, text="Unit").grid(row=0, column=0, sticky="w")
+        self.unit_box = ttk.Combobox(top, textvariable=self.unit, width=20)
+        self.unit_box.grid(row=0, column=1, sticky="w", padx=(6, 4))
+        self.unit_box.bind("<<ComboboxSelected>>", lambda _e: self.load_unit())
+        self.unit_box.bind("<Return>", lambda _e: self.load_unit())
+        self.new_button = ttk.Button(top, text="New unit", command=self.new_unit)
+        self.new_button.grid(row=0, column=2, padx=4)
+        ttk.Label(top, text="Customer").grid(row=0, column=3, sticky="w", padx=(16, 0))
+        self.customer_entry = ttk.Entry(top, textvariable=self.customer, width=26)
+        self.customer_entry.grid(row=0, column=4, sticky="w", padx=(6, 4))
+        ttk.Label(top, text="Boards").grid(row=0, column=5, sticky="w", padx=(16, 0))
+        self.count_box = ttk.Spinbox(top, from_=1, to=MAX_SLOTS, textvariable=self.slot_count, width=4,
+                                     state="readonly", command=self.on_slot_count)
+        self.count_box.grid(row=0, column=6, sticky="w", padx=(6, 4))
+        self.save_button = ttk.Button(top, text="Save", command=self.save_clicked)
+        self.save_button.grid(row=0, column=7, padx=(16, 0))
+        top.columnconfigure(8, weight=1)
+
+        table = ttk.Frame(unit_box)
+        table.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        for column, weight in ((1, 3), (2, 3), (3, 2), (4, 2)):
+            table.columnconfigure(column, weight=weight)
+        for column, text in enumerate(("Slot", "Name (setup WiFi and dashboard)", "Sensor profile",
+                                       "Status", "Serial number", "")):
+            ttk.Label(table, text=text, style="Head.TLabel").grid(row=0, column=column, sticky="w", padx=4)
+        self.rows = [SlotRow(self, table, slot, slot) for slot in range(1, MAX_SLOTS + 1)]
+        self._previous_unit = ""
+        self.unit.trace_add("write", lambda *_a: self._unit_renamed())
+
+        # Bottom: network (left) and flashing (right)
+        bottom = ttk.Frame(root)
+        bottom.grid(row=3, column=0, pady=4, **outer)
+        bottom.columnconfigure(0, weight=1, uniform="half")
+        bottom.columnconfigure(1, weight=1, uniform="half")
+        self._build_network(bottom)
+        self._build_flash(bottom)
+
+        # Log
+        log_box = ttk.LabelFrame(root, text=" Log ", padding=(8, 4))
+        log_box.grid(row=4, column=0, pady=(4, 10), **outer)
+        log_box.columnconfigure(0, weight=1)
+        log_box.rowconfigure(0, weight=1)
+        self.log_text = tk.Text(log_box, height=8, wrap="word", font=self.mono, state="disabled",
+                                relief="flat", borderwidth=0, background="#f8f9fa", foreground="#202124")
+        scroll = ttk.Scrollbar(log_box, orient="vertical", command=self.log_text.yview)
+        self.log_text.configure(yscrollcommand=scroll.set)
+        self.log_text.grid(row=0, column=0, sticky="nsew")
+        scroll.grid(row=0, column=1, sticky="ns")
+        self.log_text.tag_configure("error", foreground="#b3261e")
+        self.log_text.tag_configure("ok", foreground="#146c2e")
+        self.log_text.tag_configure("dim", foreground="#80868b")
+        log_buttons = ttk.Frame(log_box)
+        log_buttons.grid(row=1, column=0, columnspan=2, sticky="e", pady=(4, 0))
+        ttk.Button(log_buttons, text="Copy log", command=self.copy_log).grid(row=0, column=0, padx=4)
+        ttk.Button(log_buttons, text="Clear", command=self.clear_log).grid(row=0, column=1)
+
+    def _build_network(self, parent):
+        box = ttk.LabelFrame(parent, text=" 2  WiFi and MQTT (optional) ", padding=(10, 6))
+        box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        box.columnconfigure(1, weight=1)
+        self.net_enabled = tk.BooleanVar(value=False)
+        self.net = {field: tk.StringVar() for field in units.NETWORK_FIELDS}
+        self.net["port"].set("1883")
+        self.net_check = ttk.Checkbutton(box, text="Give every board these settings now (no phone setup needed)",
+                                         variable=self.net_enabled, command=self._update_network_state)
+        self.net_check.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        self.net_widgets = []
+
+        def add(row, label, widget):
+            ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", pady=2)
+            widget.grid(row=row, column=1, sticky="ew", pady=2, padx=(8, 0))
+            self.net_widgets.append(widget)
+
+        add(1, "WiFi name", ttk.Entry(box, textvariable=self.net["ssid"]))
+        add(2, "WiFi password", SecretEntry(box, self.net["password"]))
+        add(3, "Enterprise user", ttk.Entry(box, textvariable=self.net["enterpriseUser"]))
+        broker = ttk.Frame(box)
+        broker.columnconfigure(0, weight=1)
+        ttk.Entry(broker, textvariable=self.net["broker"]).grid(row=0, column=0, sticky="ew")
+        ttk.Label(broker, text="Port").grid(row=0, column=1, padx=(8, 4))
+        ttk.Entry(broker, textvariable=self.net["port"], width=7).grid(row=0, column=2)
+        add(4, "MQTT broker", broker)
+        add(5, "MQTT user", ttk.Entry(box, textvariable=self.net["mqttUser"]))
+        add(6, "MQTT password", SecretEntry(box, self.net["mqttPassword"]))
+        ttk.Label(box, text="Leave Enterprise user empty for a normal home or office WiFi.",
+                  style="Hint.TLabel").grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 0))
+
+    def _build_flash(self, parent):
+        box = ttk.LabelFrame(parent, text=" 3  Flash ", padding=(10, 6))
+        box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        box.columnconfigure(1, weight=1)
+        self.port = tk.StringVar()
+        ttk.Label(box, text="USB port").grid(row=0, column=0, sticky="w")
+        self.port_box = ttk.Combobox(box, textvariable=self.port, state="readonly")
+        self.port_box.grid(row=0, column=1, sticky="ew", padx=(8, 4))
+        self.refresh_button = ttk.Button(box, text="Refresh", command=self.refresh_ports)
+        self.refresh_button.grid(row=0, column=2)
+        self.port_hint = ttk.Label(box, text="", style="Hint.TLabel")
+        self.port_hint.grid(row=1, column=1, columnspan=2, sticky="w", padx=(8, 0))
+
+        self.check_current = tk.BooleanVar(value=bool(self.prefs.get("checkCurrent", True)))
+        self.auto_port = tk.BooleanVar(value=bool(self.prefs.get("autoPort", True)))
+        ttk.Checkbutton(box, text="Check what each board runs before overwriting it",
+                        variable=self.check_current).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(box, text="Follow the board if its USB port changes",
+                        variable=self.auto_port).grid(row=3, column=0, columnspan=3, sticky="w")
+
+        buttons = ttk.Frame(box)
+        buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(10, 4))
+        buttons.columnconfigure(0, weight=1)
+        self.flash_all_button = ttk.Button(buttons, text="Flash all boards", style="Accent.TButton",
+                                           command=self.flash_all)
+        self.flash_all_button.grid(row=0, column=0, sticky="ew")
+        self.stop_button = ttk.Button(buttons, text="Stop", command=self.stop_clicked, state="disabled")
+        self.stop_button.grid(row=0, column=1, padx=(8, 0))
+
+        self.stage = tk.StringVar(value="Ready.")
+        ttk.Label(box, textvariable=self.stage, style="Stage.TLabel").grid(row=5, column=0, columnspan=3,
+                                                                           sticky="w", pady=(6, 2))
+        self.progress = ttk.Progressbar(box, mode="determinate", maximum=100)
+        self.progress.grid(row=6, column=0, columnspan=3, sticky="ew")
+        ttk.Label(box, text="Flash all asks you to move the USB cable to each board in turn.",
+                  style="Hint.TLabel", wraplength=420).grid(row=7, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+    # --- startup -------------------------------------------------------------------
+
+    def _load_firmware(self):
+        try:
+            self.firmware = firmware_mod.load()
+            built = f", built {self.firmware.built}" if self.firmware.built else ""
+            self.firmware_label.configure(text=f"Firmware {self.firmware.label}{built}")
+        except firmware_mod.FirmwareError as error:
+            self.firmware = None
+            self.firmware_problem = str(error)
+            self.firmware_label.configure(text="No firmware")
+            self.show_banner(str(error))
+        self.data_label.configure(text=str(self.store.data_dir))
+
+    def _open_log_file(self):
+        try:
+            folder = self.store.data_dir / "logs"
+            folder.mkdir(parents=True, exist_ok=True)
+            self.log_file = open(folder / f"flasher-{datetime.now():%Y-%m-%d}.log", "a", encoding="utf-8")
+            self.log_file.write(f"\n===== {APP_NAME} {APP_VERSION} started {datetime.now():%Y-%m-%d %H:%M:%S} =====\n")
+            self.log_file.flush()
+        except OSError:
+            self.log_file = None
+
+    def show_banner(self, text):
+        self.banner.configure(text=text)
+        self.banner.grid()
+
+    # --- log --------------------------------------------------------------------------
+
+    def log(self, text, tag=None):
+        stamp = datetime.now().strftime("%H:%M:%S")
+        line = f"{stamp}  {text}\n"
+        self.log_text.configure(state="normal")
+        self.log_text.insert("end", line, (tag,) if tag else ())
+        # Keep the window responsive on long sessions.
+        if int(self.log_text.index("end-1c").split(".")[0]) > 3000:
+            self.log_text.delete("1.0", "1000.0")
+        self.log_text.see("end")
+        self.log_text.configure(state="disabled")
+        if self.log_file is not None:
+            try:
+                self.log_file.write(line)
+                self.log_file.flush()
+            except OSError:
+                pass
+
+    def copy_log(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.log_text.get("1.0", "end-1c"))
+        self.log("Log copied to the clipboard.", "dim")
+
+    def clear_log(self):
+        self.log_text.configure(state="normal")
+        self.log_text.delete("1.0", "end")
+        self.log_text.configure(state="disabled")
+
+    # --- data folder -------------------------------------------------------------------
+
+    def open_data_folder(self):
+        folder = self.store.data_dir
+        folder.mkdir(parents=True, exist_ok=True)
+        try:
+            if sys.platform == "win32":
+                os.startfile(folder)  # noqa: S606 - opens Explorer
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(folder)])
+            else:
+                subprocess.Popen(["xdg-open", str(folder)])
+        except OSError as error:
+            messagebox.showerror(APP_NAME, f"Cannot open the folder: {error}", parent=self.root)
+
+    def change_data_folder(self):
+        if self.busy():
+            return
+        chosen = filedialog.askdirectory(parent=self.root, initialdir=str(self.store.data_dir),
+                                         title="Choose the folder that holds (or will hold) the units folder")
+        if not chosen:
+            return
+        self.prefs.set("dataDir", chosen)
+        self.store = units.Store(self.prefs.data_dir())
+        self.data_label.configure(text=str(self.store.data_dir))
+        self.log(f"Data folder: {self.store.data_dir}")
+        self.refresh_units()
+        self.new_unit()
+
+    # --- unit editing --------------------------------------------------------------------
+
+    def _unit_renamed(self):
+        """While a new unit's name is typed, default slot names follow it."""
+        old, new = self._previous_unit, self.unit.get().strip()
+        self._previous_unit = new
+        if not old or old == new or new in self.store.list_units():
+            return
+        for row in self.rows:
+            if row.name.get().strip() == units.default_slot_name(old, row.slot):
+                row.name.set(units.default_slot_name(new, row.slot))
+
+    def refresh_units(self):
+        self.unit_box.configure(values=self.store.list_units())
+        profiles = self.store.list_profiles()
+        for row in self.rows:
+            row.profile_box.configure(values=profiles)
+
+    def visible_rows(self):
+        return self.rows[:self._count()]
+
+    def _count(self):
+        try:
+            return max(1, min(MAX_SLOTS, int(self.slot_count.get())))
+        except (tk.TclError, ValueError):
+            return 1
+
+    def on_slot_count(self):
+        count = self._count()
+        unit = self.unit.get().strip()
+        for row in self.rows:
+            visible = row.slot <= count
+            row.show(visible)
+            if visible and not row.name.get().strip() and unit:
+                row.name.set(units.default_slot_name(unit, row.slot))
+
+    def new_unit(self):
+        if self.busy():
+            return
+        existing = set(self.store.list_units())
+        number = 1
+        while f"VS4-{number:03d}" in existing:
+            number += 1
+        self.loaded_unit = None
+        self.unit.set(f"VS4-{number:03d}")
+        self.customer.set("")
+        self.slot_count.set(4)
+        profiles = self.store.list_profiles()
+        default_profile = "witmotion_wtvb01" if "witmotion_wtvb01" in profiles else (profiles[0] if profiles else "")
+        for row in self.rows:
+            row.name.set(units.default_slot_name(self.unit.get(), row.slot))
+            row.profile.set(default_profile)
+            row.serial.set("")
+            row.set_status("new unit", "idle")
+        self._set_network({}, enabled=False)
+        self.on_slot_count()
+        self.log(f"New unit {self.unit.get()}. Choose a sensor profile for each board.", "dim")
+
+    def load_unit(self):
+        if self.busy():
+            return
+        unit = self.unit.get().strip()
+        if unit not in self.store.list_units():
+            return  # typing a new name; it is created on Save or Flash
+        try:
+            customer, slots = self.store.read_unit(unit)
+        except units.UnitError as error:
+            messagebox.showerror(APP_NAME, str(error), parent=self.root)
+            return
+        self.loaded_unit = unit
+        self.customer.set(customer)
+        self.slot_count.set(len(slots))
+        flashes = self.store.last_flashes(unit)
+        for row in self.rows:
+            entry = slots.get(row.slot)
+            row.name.set(entry["name"] if entry else units.default_slot_name(unit, row.slot))
+            row.profile.set(entry["profile"] if entry else "")
+            last = flashes.get(row.slot)
+            row.serial.set(last.get("serial", "") if last else "")
+            if last:
+                when = str(last.get("flashedAt", ""))[:10]
+                row.set_status(f"flashed {when}", "idle")
+            else:
+                row.set_status("not flashed yet", "idle")
+        network = self.store.read_network(unit)
+        self._set_network(network, enabled=bool(network) and bool(network.get("enabled", True)))
+        self.on_slot_count()
+        missing = [row.slot for row in self.visible_rows() if row.profile.get() not in self.store.list_profiles()]
+        if missing:
+            self.log(f"Slot(s) {', '.join(map(str, missing))}: the saved sensor profile is not available here.",
+                     "error")
+        self.prefs.set("lastUnit", unit)
+        has_key = self.store.key_file(unit).exists()
+        self.log(f"Loaded {unit}: {len(slots)} boards" + ("" if has_key else ", no unit key yet") + ".")
+
+    def _set_network(self, network, enabled):
+        for field in units.NETWORK_FIELDS:
+            default = "1883" if field == "port" else ""
+            self.net[field].set(str(network.get(field, default) or default))
+        self.net_enabled.set(enabled)
+        self._update_network_state()
+
+    def _update_network_state(self):
+        enabled = self.net_enabled.get() and not self.busy()
+        for widget in self.net_widgets:
+            self._set_widget_state(widget, enabled)
+
+    def _set_widget_state(self, widget, enabled):
+        if isinstance(widget, SecretEntry):
+            widget.set_state(enabled)
+            return
+        children = widget.winfo_children() or [widget]
+        for child in children:
+            try:
+                child.configure(state="normal" if enabled else "disabled")
+            except tk.TclError:
+                pass
+
+    def collect(self):
+        """Read and check every field. Returns (unit, customer, slots, network, enabled)."""
+        unit = self.unit.get().strip()
+        units.check_unit_name(unit)
+        slots = {}
+        for row in self.visible_rows():
+            name = row.name.get().strip()
+            row.name.set(name)
+            slots[row.slot] = {"name": name or units.default_slot_name(unit, row.slot),
+                               "profile": row.profile.get().strip()}
+        self.store.check_unit(unit, slots)
+        network = {field: self.net[field].get() for field in units.NETWORK_FIELDS}
+        network["port"] = network["port"].strip()
+        enabled = self.net_enabled.get()
+        if enabled:
+            units.check_network(network)
+        return unit, self.customer.get().strip(), slots, network, enabled
+
+    def save(self):
+        """Check and save the unit and network files. Returns the collected values."""
+        unit, customer, slots, network, enabled = self.collect()
+        self.store.save_unit(unit, slots, customer)
+        saved_network = None
+        if enabled or self.store.network_file(unit).exists():
+            saved_network = self.store.save_network(unit, network, enabled)
+        self.loaded_unit = unit
+        self.prefs.set("lastUnit", unit)
+        self.refresh_units()
+        return unit, slots, saved_network if enabled else None
+
+    def save_clicked(self):
+        try:
+            unit, _, _ = self.save()
+        except units.UnitError as error:
+            messagebox.showerror(APP_NAME, str(error), parent=self.root)
+            return
+        self.log(f"Saved {unit}.", "ok")
+
+    # --- ports ---------------------------------------------------------------------------
+
+    def refresh_ports(self):
+        try:
+            ports = board.list_serial_ports()
+        except Exception as error:  # driver trouble must not stop the window
+            ports = []
+            self.log(f"Could not list USB ports: {error}", "error")
+        self.port_choices = {f"{device} \u2013 {description}" if description != device else device: device
+                             for device, description in ports}
+        labels = list(self.port_choices)
+        self.port_box.configure(values=labels)
+        current = self.selected_port()
+        remembered = self.prefs.get("port")
+        wanted = current or remembered
+        match = next((label for label, device in self.port_choices.items() if device == wanted), None)
+        if match:
+            self.port.set(match)
+        elif labels:
+            self.port.set(labels[0])
+        else:
+            self.port.set("")
+        if not labels:
+            self.port_hint.configure(text="No board found. Plug in the USB cable, then press Refresh.")
+        else:
+            self.port_hint.configure(text=f"{len(labels)} port(s) found.")
+        return ports
+
+    def selected_port(self):
+        return getattr(self, "port_choices", {}).get(self.port.get(), "")
+
+    def resolve_port(self):
+        """The port to flash now, following the board if its port changed.
+        Returns "" when the user has to choose (no board, or several)."""
+        before = self.selected_port()
+        devices = [device for device, _ in self.refresh_ports()]
+        if before and before in devices:
+            return before
+        if len(devices) == 1 and (self.auto_port.get() or not before):
+            if before:
+                self.log(f"{before} is gone; using {devices[0]}, the only board connected.")
+            return devices[0]
+        return ""
+
+    # --- flashing --------------------------------------------------------------------------
+
+    def busy(self):
+        return self.run_state is not None
+
+    def set_busy(self, busy):
+        editable = not busy
+        for widget in (self.unit_box, self.customer_entry, self.new_button, self.save_button,
+                       self.port_box, self.refresh_button, self.flash_all_button):
+            try:
+                if widget is self.port_box:
+                    widget.configure(state="readonly" if editable else "disabled")
+                else:
+                    widget.configure(state="normal" if editable else "disabled")
+            except tk.TclError:
+                pass
+        self.count_box.configure(state="readonly" if editable else "disabled")
+        self.net_check.configure(state="normal" if editable else "disabled")
+        for row in self.rows:
+            row.set_editable(editable, self.firmware is not None)
+        self.stop_button.configure(state="normal" if busy else "disabled")
+        if self.firmware is None:
+            self.flash_all_button.configure(state="disabled")
+        self._update_network_state()
+
+    def flash_all(self):
+        self.flash_slots([row.slot for row in self.visible_rows()], ask_each=True)
+
+    def flash_slots(self, slots, ask_each=False):
+        if self.busy():
+            return
+        if self.firmware is None:
+            messagebox.showerror(APP_NAME, self.firmware_problem, parent=self.root)
+            return
+        try:
+            unit, all_slots, network = self.save()
+        except units.UnitError as error:
+            messagebox.showerror(APP_NAME, str(error), parent=self.root)
+            return
+        try:
+            key = self.store.read_key(unit)
+        except units.UnitError as error:
+            messagebox.showerror(APP_NAME, str(error), parent=self.root)
+            return
+        if key is None:
+            flashed_before = bool(self.store.last_flashes(unit))
+            if len(slots) < len(all_slots) and flashed_before:
+                if not messagebox.askyesno(
+                        APP_NAME,
+                        f"{unit} has no unit key in this data folder, but boards of it were flashed before.\n\n"
+                        "A new key means the boards flashed earlier can no longer share WiFi settings with "
+                        "this one, so you should flash all boards again.\n\nCreate a new key and continue?",
+                        icon="warning", parent=self.root):
+                    return
+            key = self.store.create_key(unit)
+            self.log(f"Created a new unit key for {unit}. Back up the data folder.", "ok")
+        profiles = {}
+        try:
+            for slot in slots:
+                profiles[slot] = self.store.load_profile(all_slots[slot]["profile"])
+        except units.UnitError as error:
+            messagebox.showerror(APP_NAME, str(error), parent=self.root)
+            return
+        revision = int((network or {}).get("revision", 1) or 1)
+        if network:
+            self.log(f"Network: WiFi '{network['ssid']}', MQTT {network['broker']}:{network['port']} "
+                     f"(revision {revision}).")
+        self.prefs.set("checkCurrent", bool(self.check_current.get()))
+        self.prefs.set("autoPort", bool(self.auto_port.get()))
+        self.run_state = {
+            "unit": unit, "slots": list(slots), "index": 0, "count": len(all_slots), "key": key,
+            "all_slots": all_slots, "profiles": profiles, "network": network, "revision": revision,
+            "ask_each": ask_each, "results": {}, "confirmed": set(), "started": time.monotonic(),
+        }
+        self.cancel.clear()
+        self.set_busy(True)
+        for slot in slots:
+            self.rows[slot - 1].set_status("waiting", "idle")
+        self.log(f"Flashing {unit}: slot(s) {', '.join(map(str, slots))}. Firmware {self.firmware.label}.")
+        self.root.after(10, self._next_slot)
+
+    def _next_slot(self):
+        state = self.run_state
+        if state is None:
+            return
+        if self.cancel.is_set() or state["index"] >= len(state["slots"]):
+            self._finish_run()
+            return
+        slot = state["slots"][state["index"]]
+        entry = state["all_slots"][slot]
+        rerun = state.pop("rerun", False)
+        if state["ask_each"] and not rerun:
+            answer = self._ask_connect(slot, entry["name"])
+            if answer == "stop":
+                self.cancel.set()
+                self._finish_run()
+                return
+            if answer == "skip":
+                self.rows[slot - 1].set_status("skipped", "idle")
+                state["results"][slot] = job_mod.SlotResult(False, "skipped")
+                state["index"] += 1
+                self.root.after(10, self._next_slot)
+                return
+        port = self.resolve_port()
+        if not port:
+            retry = messagebox.askretrycancel(
+                APP_NAME, "No board found on a USB port, or more than one is connected.\n\n"
+                          "Connect the board, choose its port, then click Retry.", parent=self.root)
+            if retry:
+                state["rerun"] = True
+                self.root.after(10, self._next_slot)
+            else:
+                self.cancel.set()
+                self._finish_run()
+            return
+        self.prefs.set("port", port)
+        profile_key, profile_text = state["profiles"][slot]
+        work = job_mod.SlotJob(
+            port=port, unit=state["unit"], slot=slot, slot_count=state["count"], name=entry["name"],
+            key=state["key"], profile_name=entry["profile"], profile_key=profile_key,
+            profile_text=profile_text, network=state["network"], network_revision=state["revision"],
+            check_current=bool(self.check_current.get()), confirmed_mismatch=slot in state["confirmed"])
+        row = self.rows[slot - 1]
+        row.set_status("flashing\u2026", "busy")
+        self.progress.configure(value=0)
+        self.stage.set(f"Slot {slot} ({entry['name']}) on {port}")
+        self.log(f"--- Slot {slot} of {state['count']}: {entry['name']}, profile {profile_key}, {port} ---")
+        reporter = job_mod.Reporter(
+            log=lambda text: self.events.put(("log", text)),
+            stage=lambda text, s=slot: self.events.put(("stage", s, text)),
+            progress=lambda value: self.events.put(("progress", value)))
+        self.worker = threading.Thread(target=self._work, args=(slot, work, reporter), daemon=True)
+        self.worker.start()
+
+    def _work(self, slot, work, reporter):
+        try:
+            result = job_mod.run(work, self.firmware, reporter, self.cancel)
+        except BaseException as error:  # the job catches everything; this is a last guard
+            result = job_mod.SlotResult(False, "failed", warnings=[f"{type(error).__name__}: {error}"])
+        self.events.put(("done", slot, result))
+
+    def _ask_connect(self, slot, name):
+        dialog = ConnectDialog(self.root, slot, name, self.run_state["index"] + 1, len(self.run_state["slots"]))
+        return dialog.answer
+
+    def _poll_events(self):
+        try:
+            for _ in range(200):
+                event = self.events.get_nowait()
+                kind = event[0]
+                if kind == "log":
+                    text = event[1]
+                    if text.startswith("Writing at 0x") and "(100 %)" not in text:
+                        continue  # the progress bar shows these
+                    lowered = text.lower()
+                    tag = "error" if any(w in lowered for w in ("error", "failed", "fatal")) else "dim"
+                    self.log(text, tag)
+                elif kind == "stage":
+                    _, slot, text = event
+                    self.stage.set(f"Slot {slot}: {text}")
+                    self.log(text)
+                elif kind == "progress":
+                    self.progress.configure(value=max(0.0, min(100.0, float(event[1]))))
+                elif kind == "done":
+                    # Run outside this poll: _slot_done may open modal dialogs,
+                    # and a dialog inside the poll would start a second poll loop.
+                    self.root.after(0, self._slot_done, event[1], event[2])
+                    break
+        except queue.Empty:
+            pass
+        finally:
+            self.root.after(POLL_MS, self._poll_events)
+
+    def _slot_done(self, slot, result):
+        state = self.run_state
+        self.worker = None
+        if state is None:
+            return
+        row = self.rows[slot - 1]
+        entry = state["all_slots"][slot]
+        if result.needs_confirmation:
+            row.set_status("needs your answer", "warn")
+            self.log(result.needs_confirmation, "error")
+            if messagebox.askyesno(
+                    APP_NAME, f"Slot {slot} ({entry['name']}):\n\n{result.needs_confirmation}\n\n"
+                              "If the sensor was changed in the field, choose the right profile first.\n\n"
+                              "Overwrite this board with the settings shown in the window?",
+                    icon="warning", parent=self.root):
+                state["confirmed"].add(slot)
+                state["rerun"] = True
+                self.root.after(10, self._next_slot)  # same board again, check skipped
+            else:
+                row.set_status("not flashed", "idle")
+                state["results"][slot] = job_mod.SlotResult(False, "not flashed")
+                state["index"] += 1
+                self.root.after(10, self._next_slot)
+            return
+
+        state["results"][slot] = result
+        if result.serial:
+            row.serial.set(result.serial)
+        if result.ok:
+            kind = "ok" if result.verified else "warn"
+            row.set_status(result.status, kind)
+            self.log(f"Slot {slot} {result.status}: serial {result.serial}.", "ok" if result.verified else None)
+            for warning in result.warnings:
+                self.log("Warning: " + warning, "error")
+            self.store.append_log(state["unit"], {
+                "slot": slot, "name": entry["name"], "serial": result.serial, "mac": result.mac,
+                "profile": state["profiles"][slot][0], "firmware": self.firmware.label,
+                "verified": result.verified, "flasher": APP_VERSION})
+            state["index"] += 1
+            self.root.after(10, self._next_slot)
+            return
+
+        if result.status == "stopped before writing":
+            row.set_status("stopped", "idle")
+            self._finish_run()
+            return
+        row.set_status("failed", "fail")
+        reason = "\n".join(result.warnings) or "Unknown error."
+        self.log(f"Slot {slot} failed: {reason}", "error")
+        choice = FailureDialog(self.root, slot, entry["name"], reason).answer
+        if choice == "retry":
+            state["rerun"] = True
+            self.root.after(10, self._next_slot)
+        elif choice == "skip":
+            state["index"] += 1
+            self.root.after(10, self._next_slot)
+        else:
+            self.cancel.set()
+            self._finish_run()
+
+    def _finish_run(self):
+        state = self.run_state
+        self.run_state = None
+        self.set_busy(False)
+        self.progress.configure(value=0)
+        if state is None:
+            return
+        done = [slot for slot, result in state["results"].items() if result.ok]
+        lines = []
+        for slot in state["slots"]:
+            entry = state["all_slots"][slot]
+            result = state["results"].get(slot)
+            status = result.status if result else "not flashed"
+            serial = result.serial if result and result.ok else ""
+            lines.append(f"Slot {slot}  {entry['name']:<20}  {serial:<24}  {status}")
+            if not result:
+                self.rows[slot - 1].set_status("not flashed", "idle")
+        summary = "\n".join(lines)
+        self.stage.set(f"Done: {len(done)} of {len(state['slots'])} board(s) flashed." if done else "Stopped.")
+        self.log("Summary:\n" + summary)
+        if len(state["slots"]) > 1 or not done:
+            SummaryDialog(self.root, state["unit"], summary, bool(state["network"]))
+
+    def stop_clicked(self):
+        if not self.busy():
+            return
+        self.cancel.set()
+        self.stop_button.configure(state="disabled")
+        self.stage.set("Stopping after this step\u2026 (a write in progress always finishes)")
+        self.log("Stop requested. A board that is being written is finished first, so it is not left blank.")
+        if self.worker is None:
+            self._finish_run()
+
+    def on_close(self):
+        if self.worker is not None and self.worker.is_alive():
+            if not messagebox.askyesno(APP_NAME, "A board is being flashed. Closing now can leave it blank, "
+                                                 "and you would need to flash it again.\n\nClose anyway?",
+                                       icon="warning", parent=self.root):
+                return
+        if self.log_file is not None:
+            try:
+                self.log_file.close()
+            except OSError:
+                pass
+        self.root.destroy()
+
+
+# --- dialogs ------------------------------------------------------------------------
+
+class _Dialog(tk.Toplevel):
+    def __init__(self, parent, title):
+        super().__init__(parent)
+        self.withdraw()
+        self.title(title)
+        self.transient(parent)
+        self.resizable(False, False)
+        self.answer = None
+        self.body = ttk.Frame(self, padding=16)
+        self.body.grid(row=0, column=0, sticky="nsew")
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+    def _buttons(self, specs, default):
+        row = ttk.Frame(self.body)
+        row.grid(row=10, column=0, sticky="e", pady=(14, 0))
+        for column, (text, value) in enumerate(specs):
+            button = ttk.Button(row, text=text, command=lambda v=value: self._finish(v),
+                                style="Accent.TButton" if value == default else "TButton")
+            button.grid(row=0, column=column, padx=(8 if column else 0, 0))
+            if value == default:
+                button.focus_set()
+        self.bind("<Return>", lambda _e: self._finish(default))
+        self.bind("<Escape>", lambda _e: self._close())
+
+    def _show(self):
+        self.update_idletasks()
+        parent = self.master
+        x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_reqwidth()) // 2
+        y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_reqheight()) // 3
+        self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        self.deiconify()
+        self.grab_set()
+        self.wait_window()
+
+    def _finish(self, value):
+        self.answer = value
+        self.grab_release()
+        self.destroy()
+
+    def _close(self):
+        self._finish(self.cancel_value)
+
+    cancel_value = None
+
+
+class ConnectDialog(_Dialog):
+    cancel_value = "stop"
+
+    def __init__(self, parent, slot, name, position, total):
+        super().__init__(parent, "Connect the next board")
+        ttk.Label(self.body, text=f"Board {position} of {total}", style="Sub.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(self.body, text=f"Slot {slot}: {name}", style="Title.TLabel").grid(row=1, column=0, sticky="w")
+        ttk.Label(self.body, wraplength=380, justify="left",
+                  text=f"Connect the USB cable to the board for slot {slot}, then click Flash.\n"
+                       "The board's power must stay on while it is flashed.").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self._buttons([("Stop", "stop"), ("Skip", "skip"), ("Flash", "flash")], "flash")
+        self._show()
+
+
+class FailureDialog(_Dialog):
+    cancel_value = "stop"
+
+    def __init__(self, parent, slot, name, reason):
+        super().__init__(parent, f"Slot {slot} was not flashed")
+        ttk.Label(self.body, text=f"Slot {slot}: {name}", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(self.body, text=reason, wraplength=440, justify="left").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self._buttons([("Stop", "stop"), ("Skip", "skip"), ("Try again", "retry")], "retry")
+        self._show()
+
+
+class SummaryDialog(_Dialog):
+    cancel_value = "close"
+
+    def __init__(self, parent, unit, summary, networked):
+        super().__init__(parent, f"{unit}: flashing finished")
+        ttk.Label(self.body, text=f"{unit}", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(self.body, text="Write the serial numbers on the boards' labels.",
+                  style="Sub.TLabel").grid(row=1, column=0, sticky="w")
+        text = tk.Text(self.body, width=78, height=min(10, summary.count("\n") + 2), wrap="none",
+                       font=("Consolas", 9) if sys.platform == "win32" else ("TkFixedFont", 9))
+        text.insert("1.0", summary)
+        text.configure(state="disabled")
+        text.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        next_step = ("Power the whole unit: the boards join the WiFi by themselves." if networked else
+                     "Power the whole unit, join ONE board's setup WiFi and save WiFi and MQTT there; "
+                     "the other boards copy the settings.")
+        ttk.Label(self.body, text=next_step, wraplength=520, justify="left").grid(row=3, column=0, sticky="w", pady=(8, 0))
+        self.summary = summary
+        row = ttk.Frame(self.body)
+        row.grid(row=10, column=0, sticky="e", pady=(14, 0))
+        ttk.Button(row, text="Copy", command=self._copy).grid(row=0, column=0)
+        close = ttk.Button(row, text="Close", style="Accent.TButton", command=lambda: self._finish("close"))
+        close.grid(row=0, column=1, padx=(8, 0))
+        close.focus_set()
+        self.bind("<Return>", lambda _e: self._finish("close"))
+        self.bind("<Escape>", lambda _e: self._finish("close"))
+        self._show()
+
+    def _copy(self):
+        self.clipboard_clear()
+        self.clipboard_append(self.summary)
+
+
+# --- entry point ------------------------------------------------------------------------
+
+def _enable_dpi_awareness():
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # crisp text on scaled displays
+    except Exception:
+        pass
+
+
+def main():
+    _enable_dpi_awareness()
+    root = tk.Tk()
+    icon = paths.resource_dir() / "vibscope.ico"
+    if sys.platform == "win32" and icon.is_file():
+        try:
+            root.iconbitmap(default=str(icon))
+        except tk.TclError:
+            pass
+    root.geometry("1120x780")
+
+    def report(exc_type, value, tb):
+        detail = "".join(traceback.format_exception(exc_type, value, tb))
+        try:
+            app.log("Internal error:\n" + detail, "error")
+        except Exception:
+            pass
+        messagebox.showerror(APP_NAME, f"Something went wrong: {value}\n\nThe details are in the log.",
+                             parent=root)
+
+    root.report_callback_exception = report
+    app = FlasherApp(root)
+    root.mainloop()

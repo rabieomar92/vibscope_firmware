@@ -221,3 +221,22 @@ def apply_version(source):
     if source.count(old) != 1:
         raise RuntimeError("Athena-3 version definition changed; review the Athena-4 overlay")
     return source.replace(old, old.replace('"Athena-3"', '"%s"' % FIRMWARE_VERSION))
+
+
+def apply_chip_serial(source):
+    """Athena-4 standalone flashing: the serial comes from the chip's factory
+    MAC (TR-2607-12-<12 hex digits>), not from a build-time registry. One
+    firmware binary then serves every board, the serial is unique without a
+    shared list, and it survives re-flashing. See include/chip_identity.h."""
+    if '#include "chip_identity.h"' in source:
+        return source  # already applied (maintained source)
+    source = _replace(
+        source,
+        'const char         *BUILD_SERIAL_NUMBER        = IVSS_BUILD_SERIAL;',
+        '// [Athena-4] Serial from the chip MAC, the same for every flash of a board.\n'
+        '#include "chip_identity.h"\n'
+        '#define BUILD_SERIAL_NUMBER (vibscopeChipSerial())')
+    return _replace(
+        source,
+        'const char *SETUP_PIN    = IVSS_BUILD_SUFFIX;',
+        '#define SETUP_PIN (vibscopeChipSuffix())  // [Athena-4] factory setup AP password')

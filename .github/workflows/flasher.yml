@@ -1,0 +1,111 @@
+# Builds "VibScope Flasher.exe": the firmware is built and tested on Linux,
+# then bundled into a one-file Windows program that is tested on Windows.
+# Download the .exe from the run's "VibScope-Flasher" artifact, or from the
+# release made when a tag named flasher-v* is pushed.
+name: VibScope Flasher
+
+on:
+  push:
+    branches: [main]
+    tags: ["flasher-v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  firmware:
+    name: Firmware and tests (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Cache PlatformIO
+        uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini') }}
+      - name: Install tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install platformio==6.2.0 -r flasher/requirements.txt pytest
+      - name: Firmware tests
+        run: |
+          for test in test/*.js; do node "$test"; done
+          g++ -std=c++11 -Wall -Wextra -I include test/status_led_pattern_test.cpp -o led-test && ./led-test
+          g++ -std=c++11 -Wall -Wextra -Werror -I include test/host/unit_sync_protocol_test.cpp -o sync-test && ./sync-test
+      - name: Build firmware and bundle it for the flasher
+        run: python flasher/prepare_firmware.py
+      - name: Flasher tests (settings format checked against the firmware parser)
+        working-directory: flasher
+        run: python -m pytest -q tests --ignore=tests/test_gui.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flasher-resources
+          path: flasher/vibscope_flasher/resources/
+          if-no-files-found: error
+
+  windows-exe:
+    name: Windows program
+    needs: firmware
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          name: flasher-resources
+          path: flasher/vibscope_flasher/resources/
+      - name: Install build tools
+        run: python -m pip install -r flasher/requirements-build.txt pytest
+      - name: Flasher tests, including the window
+        working-directory: flasher
+        run: python -m pytest -q tests
+      - name: Build VibScope Flasher.exe
+        run: python flasher/build_exe.py
+      - name: Self-test the built program
+        shell: pwsh
+        run: |
+          $exe = "flasher/dist/VibScope Flasher.exe"
+          $process = Start-Process -FilePath $exe -ArgumentList "--self-test", "$PWD\self-test.json" -Wait -PassThru
+          Get-Content self-test.json
+          if ($process.ExitCode -ne 0) { throw "Self-test failed with exit code $($process.ExitCode)" }
+          $size = (Get-Item $exe).Length / 1MB
+          Write-Host ("VibScope Flasher.exe: {0:N1} MB" -f $size)
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release | Out-Null
+          Copy-Item "flasher/dist/VibScope Flasher.exe" release/
+          Copy-Item flasher/README.md "release/VibScope Flasher README.md"
+          Get-FileHash "release/VibScope Flasher.exe" -Algorithm SHA256 | ForEach-Object { "$($_.Hash.ToLower())  VibScope Flasher.exe" } | Set-Content release/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VibScope-Flasher
+          path: release/
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/flasher-v')
+    needs: windows-exe
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: VibScope-Flasher
+          path: release/
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          fail_on_unmatched_files: true
