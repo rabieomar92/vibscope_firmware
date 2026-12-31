@@ -291,3 +291,19 @@ def test_job_board_unreadable_after_write_is_a_warning(monkeypatch):
     monkeypatch.setattr(job.time, "sleep", lambda _s: None)
     result = job.run(make_job(), FW, REPORT, threading.Event())
     assert result.ok and not result.verified and result.status == "flashed (not confirmed)"
+
+
+# Boot logs of the real Athena-4 binary in Espressif's ESP32 emulator (the
+# emulator has no factory MAC, so its serial is all zeros).
+DATA = __import__("pathlib").Path(__file__).with_name("data")
+
+
+def test_real_firmware_boot_logs():
+    unit = board.parse_boot_log((DATA / "emulator-boot-unit.log").read_text())
+    assert (unit.unit, unit.slot, unit.slot_count, unit.name, unit.profile) == \
+        ("VS4-001", 2, 4, "Pump B drive end", "banner_qm30vt3")
+    assert unit.serial == "TR-2607-12-000000000000" and not unit.unit_problem
+    single = board.parse_boot_log((DATA / "emulator-boot-single.log").read_text())
+    assert single.unit == "" and single.unit_problem.startswith("No unit settings")
+    damaged = board.parse_boot_log((DATA / "emulator-boot-damaged.log").read_text())
+    assert damaged.unit == "" and "checksum does not match" in damaged.unit_problem

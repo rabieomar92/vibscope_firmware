@@ -1,0 +1,41 @@
+Adding SPI flash device
+ets Jul 29 2019 12:21:46
+
+rst:0x1 (POWERON_RESET),boot:0x12 (SPI_FAST_FLASH_BOOT)
+configsip: 0, SPIWP:0xee
+clk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00
+mode:DIO, clock div:2
+load:0x3fff0030,len:1184
+load:0x40078000,len:13232
+load:0x40080400,len:3028
+entry 0x400805e4
+
+[Boot] IVSS Controller starting...
+[Boot] Reset reason code: 1  (1=POWERON 3=SW 4=PANIC 5=INT_WDT 6=TASK_WDT 7=RTC_WDT 12=BROWNOUT)
+[Power] CPU target=80 MHz applied=1 actual=80 MHz.
+[WDT] init=0 add=0 active=1
+[Setup] WiFi/MQTT page starts at http://192.168.4.1 (or http://sensor.local) and closes 10 minutes after healthy telemetry begins.
+[   762][E][Preferences.cpp:50] begin(): nvs_open failed: NOT_FOUND
+[Unit] No unit settings written; running as a single board.
+[Profile] No validated uploaded profile; using built-in 'default_modbus_vibration'.
+[   786][E][Preferences.cpp:50] begin(): nvs_open failed: NOT_FOUND
+[   836][E][Preferences.cpp:483] getString(): nvs_get_str len fail: device_id NOT_FOUND
+[   838][E][Preferences.cpp:483] getString(): nvs_get_str len fail: asset_name NOT_FOUND
+[   838][E][Preferences.cpp:483] getString(): nvs_get_str len fail: ap_ssid NOT_FOUND
+[   839][E][Preferences.cpp:483] getString(): nvs_get_str len fail: wifi_ssid NOT_FOUND
+[   839][E][Preferences.cpp:483] getString(): nvs_get_str len fail: wifi_pass NOT_FOUND
+[   839][E][Preferences.cpp:483] getString(): nvs_get_str len fail: wifi_ent_user NOT_FOUND
+[   839][E][Preferences.cpp:483] getString(): nvs_get_str len fail: mqtt_broker NOT_FOUND
+[   839][E][Preferences.cpp:483] getString(): nvs_get_str len fail: mqtt_user NOT_FOUND
+[   840][E][Preferences.cpp:483] getString(): nvs_get_str len fail: mqtt_pass NOT_FOUND
+[   841][E][Preferences.cpp:483] getString(): nvs_get_str len fail: setup_ap_pass NOT_FOUND
+[Identity] Firmware serial/device ID: TR-2607-12-000000000000
+[   847][E][Preferences.cpp:503] getBytesLength(): nvs_get_blob len fail: cfg_a NOT_FOUND
+[   847][E][Preferences.cpp:503] getBytesLength(): nvs_get_blob len fail: cfg_b NOT_FOUND
+[  1025][E][Preferences.cpp:96] remove(): nvs_erase_key fail: asset_name NOT_FOUND
+[  1107][E][Preferences.cpp:96] remove(): nvs_erase_key fail: wifi_ent_user NOT_FOUND
+[  1310][E][Preferences.cpp:483] getString(): nvs_get_str len fail: asset_name NOT_FOUND
+[  1354][E][Preferences.cpp:483] getString(): nvs_get_str len fail: wifi_ent_user NOT_FOUND
+[Config] Device ID: TR-2607-12-000000000000
+[Sensor] Modbus id=0x50 baud=9600 fcode=0x03 accelReg=0x0034 rs485DirPin=-1 dirHigh=1
+[Sensor] Preferred baud: 9600. Sensor must already be configured to this baud.
