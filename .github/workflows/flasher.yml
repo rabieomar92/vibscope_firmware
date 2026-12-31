@@ -6,9 +6,8 @@ name: VibScope Flasher
 
 on:
   push:
-    branches: [main]
+    branches: ["**"]
     tags: ["flasher-v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
