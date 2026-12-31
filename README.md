@@ -8,21 +8,22 @@ units (several ESP32 boards on one carrier) and sensor-fault fixes; see
 [RELEASE_ATHENA_3.md](RELEASE_ATHENA_3.md), and the 26 October 2026 snapshot is
 described in [RELEASE_ATHENA.md](RELEASE_ATHENA.md).
 
-## Multi-channel units
+## Flashing boards: VibScope Flasher.exe
 
-Double-click `Flash VibScope Unit.bat` to open the VibScope Unit Flasher.
-Type a unit name, pick a sensor profile for each slot, choose the COM port and
-press **Flash all slots**. The window asks you to move the cable for each slot.
+Use **VibScope Flasher.exe** to flash boards, single or multi-channel. It is
+one Windows program with the firmware inside: copy it to any PC and run it.
+No Python, PlatformIO or internet is needed. Type a unit name, pick a sensor
+profile for each board, optionally enter the WiFi and MQTT settings, choose the
+USB port and click **Flash all boards**. The window tells you when to move the
+cable to the next board. See [flasher/README.md](flasher/README.md).
 
-The same can be done from the command line, moving the cable slot by slot:
+Every board runs the same firmware. The flasher writes each board's own unit,
+slot, name, unit key, sensor profile and optional WiFi/MQTT into a small flash
+area (`unitcfg`). A board's serial number is `TR-2607-12-` plus its chip's
+MAC address, so it never changes when the board is flashed again.
 
-```sh
-python scripts/flash_unit.py --unit VS4-001 --port COM5 --profiles witmotion_wtvb01 bx2601a_wz01m witmotion_wtvb01 banner_qm30vt3
-```
-
-Then power the unit, join one board's setup AP and save WiFi and MQTT there.
-The other boards copy the settings. Keep the `units/` folder backed up and out
-of git; it holds each unit's key and slot profiles.
+Keep the flasher's data folder (`VibScope Flasher data` next to the .exe)
+backed up and out of git: its `units/` folder holds each unit's key.
 
 ## Hardware
 
@@ -54,15 +55,17 @@ archive, its `MANIFEST.json`, all overlay scripts, and the embedded font in
 the maintained source and can be built with `pio run -e achilles_current`.
 `src/main_2.cpp` is a separate diagnostic program excluded from production.
 
-To program a device, select its actual serial port:
+For production boards use the flasher. A plain PlatformIO upload still works
+for development:
 
 ```sh
 pio run -e athena-4 -t upload --upload-port COM5
 ```
 
-The upload hooks **erase the full flash and allocate a new serial**. Saved
-Wi-Fi/MQTT settings and uploaded sensor profiles must then be configured again.
-Ordinary builds reuse the existing build identity. The `athena`, `achilles` and
+It **erases the full flash**, including the unit settings, so the board then
+runs as a single board until it is flashed with the flasher. Saved Wi-Fi/MQTT
+settings and uploaded sensor profiles must be configured again. The serial
+comes from the chip MAC and stays the same. The `athena`, `achilles` and
 `esp32dev` environment names remain available and build the same firmware. The `achilles_invert*` targets
 are for older GPIO1/GPIO3 wiring and are not the GPIO17/GPIO16 production build.
 

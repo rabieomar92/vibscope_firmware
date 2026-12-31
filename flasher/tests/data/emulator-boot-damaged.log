@@ -1,0 +1,22 @@
+Adding SPI flash device
+ets Jul 29 2019 12:21:46
+
+rst:0x1 (POWERON_RESET),boot:0x12 (SPI_FAST_FLASH_BOOT)
+configsip: 0, SPIWP:0xee
+clk_drv:0x00,q_drv:0x00,d_drv:0x00,cs0_drv:0x00,hd_drv:0x00,wp_drv:0x00
+mode:DIO, clock div:2
+load:0x3fff0030,len:1184
+load:0x40078000,len:13232
+load:0x40080400,len:3028
+entry 0x400805e4
+
+[Boot] IVSS Controller starting...
+[Boot] Reset reason code: 1  (1=POWERON 3=SW 4=PANIC 5=INT_WDT 6=TASK_WDT 7=RTC_WDT 12=BROWNOUT)
+[Power] CPU target=80 MHz applied=1 actual=80 MHz.
+[WDT] init=0 add=0 active=1
+[Setup] WiFi/MQTT page starts at http://192.168.4.1 (or http://sensor.local) and closes 10 minutes after healthy telemetry begins.
+[Profile] Loaded 'banner_qm30vt3' generation 2.
+[  5769][E][Preferences.cpp:483] getString(): nvs_get_str len fail: wifi_ent_user NOT_FOUND
+[Identity] Firmware serial/device ID: TR-2607-12-000000000000
+[Config] Loaded validated configuration generation 2.
+[Unit] Unit settings rejected: settings checksum does not match. Flash this board again with the VibScope Unit Flasher.

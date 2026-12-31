@@ -30,13 +30,12 @@ shutil.copy2(project / "include" / "live_status_page.h", stage / "include" / "li
 shutil.copy2(project / "include" / "sensor_rx_trace.h", stage / "include" / "sensor_rx_trace.h")
 shutil.copy2(project / "include" / "unit_sync.h", stage / "include" / "unit_sync.h")
 shutil.copy2(project / "include" / "unit_sync_protocol.h", stage / "include" / "unit_sync_protocol.h")
-# Athena-4: include/unit_identity.h exists only while scripts/flash_unit.py
-# flashes one slot of a unit. Never let a stale copy reach an ordinary build.
-unit_identity = project / "include" / "unit_identity.h"
+shutil.copy2(project / "include" / "unit_settings.h", stage / "include" / "unit_settings.h")
+shutil.copy2(project / "include" / "chip_identity.h", stage / "include" / "chip_identity.h")
+# Earlier Athena-4 builds compiled a per-slot include/unit_identity.h. Unit
+# settings now live in the unitcfg partition, so remove any stale copy.
 staged_unit_identity = stage / "include" / "unit_identity.h"
-if unit_identity.exists():
-    shutil.copy2(unit_identity, staged_unit_identity)
-elif staged_unit_identity.exists():
+if staged_unit_identity.exists():
     staged_unit_identity.unlink()
 staged_main = stage / "src" / "main.cpp"
 source = staged_main.read_text(encoding="utf-8")
@@ -88,6 +87,7 @@ athena4_overlay = runpy.run_path(str(project / "scripts" / "athena4_overlay.py")
 source = athena4_overlay["apply_athena4"](source)
 source = athena4_overlay["apply_slot_names"](source)
 source = athena4_overlay["apply_factory_network"](source)
+source = athena4_overlay["apply_chip_serial"](source)
 source = athena4_overlay["apply_version"](source)
 staged_main.write_text(source, encoding="utf-8")
 

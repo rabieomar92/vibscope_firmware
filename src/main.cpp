@@ -180,7 +180,9 @@ const char         *FIRMWARE_VERSION           = "achilles_invert";
 #else
 const char         *FIRMWARE_VERSION           = "Athena-4";
 #endif
-const char         *BUILD_SERIAL_NUMBER        = IVSS_BUILD_SERIAL;
+// [Athena-4] Serial from the chip MAC, the same for every flash of a board.
+#include "chip_identity.h"
+#define BUILD_SERIAL_NUMBER (vibscopeChipSerial())
 const char         *SENSOR_MODEL_NAME          = ACTIVE_SENSOR_PROFILE.modelName;
 const char         *DEVICE_PROTOCOL_NAME       = "RS485-Modbus";
 const char         *SENSOR_REGISTER_MAP_VERSION = ACTIVE_SENSOR_PROFILE.registerMapVersion;
@@ -269,7 +271,7 @@ const uint32_t      RUNTIME_CPU_FREQUENCY_MHZ    = 80;    // lower CPU power; AP
 // ---------------------------------------------------------------------------
 // The 12-digit serial suffix is the factory WPA2 setup credential.
 // Changing this affects field access to every provisioned controller.
-const char *SETUP_PIN    = IVSS_BUILD_SUFFIX;
+#define SETUP_PIN (vibscopeChipSuffix())  // [Athena-4] factory setup AP password
 
 // ---------------------------------------------------------------------------
 // [MQTT] Packet and raw-window constants [HIGH RISK]

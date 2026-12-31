@@ -24,3 +24,14 @@ release/*.zip.sha256
 # anyone read or change a unit's WiFi and MQTT settings over the air.
 units/
 include/unit_identity.h
+
+# VibScope Flasher: bundled firmware is a build output, and the data folder
+# holds unit keys.
+flasher/vibscope_flasher/resources/
+flasher/dist/
+flasher/build/
+VibScope Flasher data/
+.pytest_cache/
+
+# Flasher logs when run from this repository.
+logs/

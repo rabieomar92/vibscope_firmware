@@ -5,9 +5,11 @@
 // overview of every slot.
 //
 // This header is included into main.cpp just before setup(), so it uses the
-// firmware's globals directly. It is active only when scripts/flash_unit.py
-// generated include/unit_identity.h for the board being flashed. Without that
-// file every function below is a no-op and the firmware behaves as Athena-3.
+// firmware's globals directly. One firmware binary serves every board: the
+// VibScope Unit Flasher writes each board's unit settings (unit, slot, name,
+// key, sensor profile and optional WiFi/MQTT) into the "unitcfg" partition,
+// see unit_settings.h. A board without valid settings behaves as a single
+// board (Athena-3 behaviour) and every function below does nothing.
 //
 // Rules:
 //  * Only network settings are shared: WiFi SSID, password, Enterprise user,
@@ -23,6 +25,7 @@
 
 #include <Arduino.h>
 #include "unit_sync_protocol.h"
+#include "unit_settings.h"
 
 // Builds with the sensor on the programming UART must not print to Serial.
 #if defined(CONTROLLER_LOG_PRINTLN)
@@ -33,26 +36,9 @@
 #define UNIT_LOG_PRINTF(...) Serial.printf(__VA_ARGS__)
 #endif
 
-#if __has_include("unit_identity.h")
-#include "unit_identity.h"
-#endif
-
-#if defined(VIBSCOPE_UNIT_SLOT) && defined(VIBSCOPE_UNIT_KEY_BYTES)
-#define VIBSCOPE_UNIT_SYNC 1
-#if !defined(VIBSCOPE_UNIT_SLOT_NAME)
-// Units flashed before slot names existed: "<unit>-CH<slot>".
-#define VIBSCOPE_UNIT_STRINGIFY2(x) #x
-#define VIBSCOPE_UNIT_STRINGIFY(x) VIBSCOPE_UNIT_STRINGIFY2(x)
-#define VIBSCOPE_UNIT_SLOT_NAME VIBSCOPE_UNIT_ID "-CH" VIBSCOPE_UNIT_STRINGIFY(VIBSCOPE_UNIT_SLOT)
-#endif
-#else
-#define VIBSCOPE_UNIT_SYNC 0
-#endif
-
-#if VIBSCOPE_UNIT_SYNC
-
 #include <Preferences.h>
 #include <esp_now.h>
+#include <esp_partition.h>
 #include <esp_system.h>
 #include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
@@ -61,7 +47,63 @@
 
 namespace unitsync_device {
 
-const uint8_t UNIT_KEY[32] = VIBSCOPE_UNIT_KEY_BYTES;
+const char *const SETTINGS_PARTITION = "unitcfg";
+const esp_partition_subtype_t SETTINGS_SUBTYPE = (esp_partition_subtype_t)0x40;
+
+unitsync::UnitSettings settings = {};
+bool settingsLoaded = false;
+String settingsProblem = "not read yet";
+
+// Reads and checks the unitcfg partition once. Safe to call from anywhere.
+bool active() {
+  if (settingsLoaded) return settings.valid;
+  settingsLoaded = true;
+  const esp_partition_t *partition =
+    esp_partition_find_first(ESP_PARTITION_TYPE_DATA, SETTINGS_SUBTYPE, SETTINGS_PARTITION);
+  if (partition == nullptr) {
+    settingsProblem = "this firmware's partition table has no unitcfg partition";
+    UNIT_LOG_PRINTLN("[Unit] No unit settings: " + settingsProblem + ".");
+    return false;
+  }
+  uint8_t header[unitsync::SETTINGS_HEADER_BYTES];
+  uint32_t payloadLength = 0;
+  uint32_t payloadCrc = 0;
+  if (esp_partition_read(partition, 0, header, sizeof(header)) != ESP_OK ||
+      !unitsync::readSettingsHeader(header, sizeof(header), payloadLength, payloadCrc)) {
+    settingsProblem = "none written (single board)";
+    UNIT_LOG_PRINTLN("[Unit] No unit settings written; running as a single board.");
+    return false;
+  }
+  const size_t total = unitsync::SETTINGS_HEADER_BYTES + payloadLength;
+  if (total > partition->size) {
+    settingsProblem = "settings are larger than the partition";
+    UNIT_LOG_PRINTLN("[Unit] Unit settings rejected: " + settingsProblem + ".");
+    return false;
+  }
+  uint8_t *image = (uint8_t *)malloc(total);
+  if (image == nullptr) {
+    settingsProblem = "not enough memory to read the settings";
+    UNIT_LOG_PRINTLN("[Unit] Unit settings rejected: " + settingsProblem + ".");
+    return false;
+  }
+  const char *error = nullptr;
+  const bool readOk = esp_partition_read(partition, 0, image, total) == ESP_OK;
+  const bool parsed = readOk && unitsync::parseSettings(image, total, settings, &error);
+  memset(image, 0, total);  // holds the unit key and passwords
+  free(image);
+  if (!parsed) {
+    settingsProblem = readOk ? String(error) : String("flash read failed");
+    UNIT_LOG_PRINTLN("[Unit] Unit settings rejected: " + settingsProblem +
+                     ". Flash this board again with the VibScope Unit Flasher.");
+    return false;
+  }
+  settingsProblem = "";
+  UNIT_LOG_PRINTF("[Unit] Settings: unit %s slot %u of %u, name '%s', profile %s, network %s.\n",
+                  settings.unitId, (unsigned)settings.slot, (unsigned)settings.slotCount,
+                  settings.slotName, settings.profileLength ? "yes" : "no",
+                  settings.hasNetwork ? "yes" : "no");
+  return true;
+}
 const uint8_t BROADCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 const char *const STORAGE_NAMESPACE = "vsunit";
 const unsigned long BEGIN_RETRY_MS = 10000;
@@ -215,7 +257,7 @@ bool seal(const uint8_t aad[unitsync::GCM_AAD_BYTES], const uint8_t *plain,
   uint8_t *tag = cipher + plainLength;
   mbedtls_gcm_context gcm;
   mbedtls_gcm_init(&gcm);
-  int result = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, UNIT_KEY, 256);
+  int result = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, settings.key, 256);
   if (result == 0) {
     result = mbedtls_gcm_crypt_and_tag(
       &gcm, MBEDTLS_GCM_ENCRYPT, plainLength, nonce, unitsync::GCM_NONCE_BYTES,
@@ -238,7 +280,7 @@ bool unseal(const uint8_t aad[unitsync::GCM_AAD_BYTES], const uint8_t *blob,
   const uint8_t *tag = cipher + plainLength;
   mbedtls_gcm_context gcm;
   mbedtls_gcm_init(&gcm);
-  int result = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, UNIT_KEY, 256);
+  int result = mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, settings.key, 256);
   if (result == 0) {
     result = mbedtls_gcm_auth_decrypt(
       &gcm, plainLength, nonce, unitsync::GCM_NONCE_BYTES, aad,
@@ -361,8 +403,8 @@ bool sendConfig() {
 
 unitsync::Beacon ownBeacon() {
   unitsync::Beacon beacon = {};
-  beacon.slot = VIBSCOPE_UNIT_SLOT;
-  beacon.slotCount = VIBSCOPE_UNIT_SLOT_COUNT;
+  beacon.slot = settings.slot;
+  beacon.slotCount = settings.slotCount;
   const unsigned long now = millis();
   const bool sensorFresh = lastSensorAcquisitionOk && lastSensorReadOkMs != 0 &&
                            now - lastSensorReadOkMs < 10000UL;
@@ -453,7 +495,7 @@ void applyRemoteConfig(const unitsync::NetworkConfig &incoming) {
 }
 
 void rememberSibling(const uint8_t mac[6], const unitsync::Beacon &beacon) {
-  if (beacon.slot == VIBSCOPE_UNIT_SLOT) {
+  if (beacon.slot == settings.slot) {
     duplicateSlot = true;
     lastEvent = "another board reports slot " + String(beacon.slot);
     return;
@@ -578,7 +620,7 @@ void serviceSweep(unsigned long now) {
                        !staSettingsApplyPending;
   const unsigned long interval = unconfiguredBoard
     ? SWEEP_INTERVAL_UNCONFIGURED_MS : SWEEP_INTERVAL_CONFIGURED_MS;
-  if (VIBSCOPE_UNIT_SLOT_COUNT < 2 || sweepsRun >= MAX_SWEEPS_PER_BOOT ||
+  if (settings.slotCount < 2 || sweepsRun >= MAX_SWEEPS_PER_BOOT ||
       now < SWEEP_FIRST_DELAY_MS || now < sweepContactUntilMs ||
       siblingHeardRecently(now) || WiFi.softAPgetStationNum() > 0 ||
       !(unconfiguredBoard || staIdle) ||
@@ -611,8 +653,8 @@ bool begin() {
   fastBeaconUntilMs = millis() + FAST_BEACON_WINDOW_MS;
   lastBeaconMs = 0;
   UNIT_LOG_PRINTF("[Unit] %s slot %u of %u: ESP-NOW sync ready (settings version %lu).\n",
-                VIBSCOPE_UNIT_ID, (unsigned)VIBSCOPE_UNIT_SLOT,
-                (unsigned)VIBSCOPE_UNIT_SLOT_COUNT, (unsigned long)configVersion);
+                settings.unitId, (unsigned)settings.slot,
+                (unsigned)settings.slotCount, (unsigned long)configVersion);
   return true;
 }
 
@@ -620,12 +662,14 @@ bool begin() {
 
 void unitSyncBegin() {
   using namespace unitsync_device;
+  if (!active()) return;
   uint8_t digest[32];
   static const char label[] = "vibscope-unit-tag";
-  uint8_t material[sizeof(label) - 1 + sizeof(UNIT_KEY)];
+  uint8_t material[sizeof(label) - 1 + sizeof(settings.key)];
   memcpy(material, label, sizeof(label) - 1);
-  memcpy(material + sizeof(label) - 1, UNIT_KEY, sizeof(UNIT_KEY));
+  memcpy(material + sizeof(label) - 1, settings.key, sizeof(settings.key));
   mbedtls_sha256_ret(material, sizeof(material), digest, 0);
+  memset(material, 0, sizeof(material));
   unitTag = unitsync::getU32(digest);
   const uint64_t efuseMac = ESP.getEfuseMac();
   ownOrigin = (uint32_t)(efuseMac ^ (efuseMac >> 32));
@@ -639,6 +683,7 @@ void unitSyncBegin() {
 
 void unitSyncService() {
   using namespace unitsync_device;
+  if (!active()) return;
   const unsigned long now = millis();
   if (!ready) {
     if (lastBeginAttemptMs == 0 || now - lastBeginAttemptMs >= BEGIN_RETRY_MS) begin();
@@ -662,7 +707,7 @@ void unitSyncService() {
 // Called by handleSave() after a verified local save.
 void unitSyncLocalNetworkSaved(bool networkChanged) {
   using namespace unitsync_device;
-  if (wifiSsid.length() == 0) return;
+  if (!active() || wifiSsid.length() == 0) return;
   if (!networkChanged && configVersion != 0) return;
   const uint32_t base = max(configVersion, highestSeenVersion);
   if (!saveVersion(base + 1U, ownOrigin)) {
@@ -677,55 +722,62 @@ void unitSyncLocalNetworkSaved(bool networkChanged) {
 }
 
 String unitSyncSaveMessage(bool networkChanged) {
-  if (wifiSsid.length() == 0 || !networkChanged) return "";
+  using namespace unitsync_device;
+  if (!active() || wifiSsid.length() == 0 || !networkChanged) return "";
   return String(" The WiFi and MQTT settings are being shared with the other boards of unit ") +
-         VIBSCOPE_UNIT_ID + "; check their slots in Live Status below.";
+         settings.unitId + "; check their slots in Live Status below.";
 }
 
+// The sensor profile chosen for this slot at flashing. Used only when the
+// board has no profile saved on its setup page (always so right after a
+// flash, because the flasher erases the whole chip).
 bool unitSyncLoadFactoryProfile(ModbusSensorProfile &profile) {
-#if defined(VIBSCOPE_UNIT_HAS_PROFILE)
+  using namespace unitsync_device;
+  if (!active() || settings.profileLength == 0) return false;
+  const esp_partition_t *partition =
+    esp_partition_find_first(ESP_PARTITION_TYPE_DATA, SETTINGS_SUBTYPE, SETTINGS_PARTITION);
+  if (partition == nullptr) return false;
+  char *text = (char *)malloc(settings.profileLength + 1U);
+  if (text == nullptr) {
+    UNIT_LOG_PRINTLN("[Unit] Not enough memory to read the unit sensor profile.");
+    return false;
+  }
+  if (esp_partition_read(partition, settings.profileOffset, text, settings.profileLength) != ESP_OK) {
+    free(text);
+    UNIT_LOG_PRINTLN("[Unit] The unit sensor profile could not be read from flash.");
+    return false;
+  }
+  text[settings.profileLength] = '\0';
+  const String json(text);
+  free(text);
   static ModbusSensorProfile candidate;
   candidate = {};
   String error;
-  const String json = FPSTR(VIBSCOPE_UNIT_PROFILE_JSON);
   if (!parseSensorProfileJson(json, candidate, error)) {
-    UNIT_LOG_PRINTLN("[Unit] Unit-file profile rejected: " + error);
+    UNIT_LOG_PRINTLN("[Unit] Unit sensor profile rejected: " + error);
     return false;
   }
   if (!persistSensorProfile(candidate)) {
-    UNIT_LOG_PRINTLN("[Unit] Unit-file profile could not be stored: " +
+    UNIT_LOG_PRINTLN("[Unit] Unit sensor profile could not be stored: " +
                    lastProfileStorageError);
   }
   profile = candidate;
   return true;
-#else
-  (void)profile;
-  return false;
-#endif
 }
 
-// Network settings written into the unit file at flashing (optional). A
-// freshly flashed board has no WiFi settings; it takes these and connects
-// without the setup page. They carry the unit file's network revision as their
-// version, with origin 0, so all boards flashed together agree, and a later
-// save on any setup page (a higher version) still wins.
+// Network settings given at flashing (optional). A freshly flashed board has
+// no WiFi settings; it takes these and connects without the setup page. They
+// carry the unit's network revision as their version, with origin 0, so all
+// boards flashed together agree, and a later save on any setup page (a higher
+// version) still wins.
 void unitSyncApplyFactoryNetwork() {
-#if defined(VIBSCOPE_UNIT_HAS_NETWORK)
   using namespace unitsync_device;
+  if (!active() || !settings.hasNetwork) return;
   if (wifiSsid.length() > 0) return;  // keep settings saved on this board
-  unitsync::NetworkConfig config = {};
-  config.version = VIBSCOPE_UNIT_NETWORK_REVISION;
+  unitsync::NetworkConfig config = settings.network;
   config.origin = 0;
-  copyText(config.ssid, sizeof(config.ssid), String(VIBSCOPE_UNIT_WIFI_SSID));
-  copyText(config.password, sizeof(config.password), String(VIBSCOPE_UNIT_WIFI_PASSWORD));
-  copyText(config.enterpriseUser, sizeof(config.enterpriseUser),
-           String(VIBSCOPE_UNIT_WIFI_ENTERPRISE_USER));
-  copyText(config.broker, sizeof(config.broker), String(VIBSCOPE_UNIT_MQTT_BROKER));
-  copyText(config.mqttUser, sizeof(config.mqttUser), String(VIBSCOPE_UNIT_MQTT_USER));
-  copyText(config.mqttPassword, sizeof(config.mqttPassword), String(VIBSCOPE_UNIT_MQTT_PASSWORD));
-  config.mqttPort = VIBSCOPE_UNIT_MQTT_PORT;
   if (!unitsync::configFieldsValid(config)) {
-    UNIT_LOG_PRINTLN("[Unit] Network settings from the unit file are invalid; use the setup page.");
+    UNIT_LOG_PRINTLN("[Unit] Network settings from the flasher are invalid; use the setup page.");
     return;
   }
   wifiSsid = config.ssid;
@@ -736,33 +788,38 @@ void unitSyncApplyFactoryNetwork() {
   mqttPass = config.mqttPassword;
   mqttPort = config.mqttPort;
   if (!persistCurrentConfig()) {
-    UNIT_LOG_PRINTLN("[Unit] Network settings from the unit file could not be saved: " +
+    UNIT_LOG_PRINTLN("[Unit] Network settings from the flasher could not be saved: " +
                      lastConfigStorageError);
   }
   saveVersion(config.version, config.origin);
-  lastEvent = "network settings from the unit file (revision " + String(config.version) + ")";
-  UNIT_LOG_PRINTF("[Unit] Using network settings from the unit file: WiFi '%s', MQTT %s:%u.\n",
+  lastEvent = "network settings from the flasher (revision " + String(config.version) + ")";
+  UNIT_LOG_PRINTF("[Unit] Using network settings from the flasher: WiFi '%s', MQTT %s:%u.\n",
                   config.ssid, config.broker, (unsigned)config.mqttPort);
   memset(&config, 0, sizeof(config));
-#endif
 }
 
 // Factory names for a freshly flashed board: the setup AP name and the
 // identification name published to the dashboard. Both stay editable on the
 // board's setup page; a saved custom value is kept until the next flash.
 String unitSyncDefaultApSsid() {
-  return String(VIBSCOPE_UNIT_SLOT_NAME);
+  using namespace unitsync_device;
+  return active() ? String(settings.slotName) : deviceId;
 }
 
 String unitSyncDefaultName() {
-  return String(VIBSCOPE_UNIT_SLOT_NAME);
+  using namespace unitsync_device;
+  return active() ? String(settings.slotName) : String("");
 }
 
 void appendUnitSyncStatus(String &json, unsigned long now) {
   using namespace unitsync_device;
-  json += ",\"unit\":{\"enabled\":true,\"id\":\"" + jsonEscape(VIBSCOPE_UNIT_ID) + "\",";
-  json += "\"slot\":" + String(VIBSCOPE_UNIT_SLOT) + ",";
-  json += "\"slots\":" + String(VIBSCOPE_UNIT_SLOT_COUNT) + ",";
+  if (!active()) {
+    json += ",\"unit\":{\"enabled\":false,\"settings\":\"" + jsonEscape(settingsProblem) + "\"}";
+    return;
+  }
+  json += ",\"unit\":{\"enabled\":true,\"id\":\"" + jsonEscape(String(settings.unitId)) + "\",";
+  json += "\"slot\":" + String(settings.slot) + ",";
+  json += "\"slots\":" + String(settings.slotCount) + ",";
   json += "\"ready\":" + String(ready ? "true" : "false") + ",";
   json += "\"settingsVersion\":" + String(configVersion) + ",";
   json += "\"duplicateSlot\":" + String(duplicateSlot ? "true" : "false") + ",";
@@ -777,12 +834,12 @@ void appendUnitSyncStatus(String &json, unsigned long now) {
   json += "\"sweeps\":" + String(sweepsRun) + ",";
   json += "\"lastEvent\":\"" + jsonEscape(lastEvent) + "\",";
   json += "\"boards\":[";
-  for (uint8_t slot = 1; slot <= VIBSCOPE_UNIT_SLOT_COUNT && slot <= MAX_SLOTS; slot++) {
+  for (uint8_t slot = 1; slot <= settings.slotCount && slot <= MAX_SLOTS; slot++) {
     if (slot > 1) json += ",";
     unitsync::Beacon beacon = {};
     bool seen = false;
     unsigned long ageMs = 0;
-    if (slot == VIBSCOPE_UNIT_SLOT) {
+    if (slot == settings.slot) {
       beacon = ownBeacon();
       seen = true;
     } else if (siblings[slot - 1].seen) {
@@ -791,7 +848,7 @@ void appendUnitSyncStatus(String &json, unsigned long now) {
       ageMs = now - siblings[slot - 1].lastSeenMs;
     }
     json += "{\"slot\":" + String(slot) + ",\"self\":" +
-            String(slot == VIBSCOPE_UNIT_SLOT ? "true" : "false") +
+            String(slot == settings.slot ? "true" : "false") +
             ",\"seen\":" + String(seen ? "true" : "false");
     if (seen) {
       json += ",\"ageMs\":" + String(ageMs);
@@ -811,19 +868,3 @@ void appendUnitSyncStatus(String &json, unsigned long now) {
   }
   json += "]}";
 }
-
-#else  // !VIBSCOPE_UNIT_SYNC
-
-void unitSyncBegin() {}
-void unitSyncService() {}
-void unitSyncLocalNetworkSaved(bool) {}
-String unitSyncSaveMessage(bool) { return ""; }
-String unitSyncDefaultApSsid() { return deviceId; }
-void unitSyncApplyFactoryNetwork() {}
-String unitSyncDefaultName() { return ""; }
-bool unitSyncLoadFactoryProfile(ModbusSensorProfile &) { return false; }
-void appendUnitSyncStatus(String &json, unsigned long) {
-  json += ",\"unit\":{\"enabled\":false}";
-}
-
-#endif

@@ -78,7 +78,10 @@ assert.match(
 );
 assert.doesNotMatch(source, /requestAuthentication|SETUP_AP_WINDOW_MS/);
 assert.match(source, /IPAddress\s+setupApIp\(192,\s*168,\s*4,\s*1\)/);
-assert.match(source, /const char \*SETUP_PIN\s*=\s*IVSS_BUILD_SUFFIX/);
+// Athena-4 standalone flashing: serial and setup AP password come from the chip MAC.
+assert.match(source, /#include "chip_identity.h"\s*#define BUILD_SERIAL_NUMBER \(vibscopeChipSerial\(\)\)/);
+assert.match(source, /#define SETUP_PIN \(vibscopeChipSuffix\(\)\)/);
+assert.doesNotMatch(source, /=\s*IVSS_BUILD_SERIAL;|=\s*IVSS_BUILD_SUFFIX;/);
 assert.match(source, /ACTIVE_SENSOR_PROFILE\.frequencyFields/);
 assert.match(source, /StaticJsonDocument<12288>\s+profileJsonDocument/);
 assert.match(source, /deserializeJson\(profileJsonDocument,\s*json,\s*DeserializationOption::NestingLimit\(12\)\)/);
@@ -384,3 +387,20 @@ assert.match(source, /if \(ssidWasFactoryDefault\) setupApSsid = unitSyncDefault
 assert.match(source, /if \(identificationName\.length\(\) == 0\) identificationName = unitSyncDefaultName\(\);/);
 // Athena-4 unit-file network: applied once after flashing, before WiFi starts.
 assert.match(source, /loadPreferences\(\);\s*unitSyncApplyFactoryNetwork\(\);[^\n]*\n\s*\/\/ IVSS owns credentials in Preferences\./);
+// Athena-4 standalone flashing: one firmware, unit settings in the unitcfg partition.
+{
+  const fs = require("fs");
+  const path = require("path");
+  const root = path.join(__dirname, "..");
+  const unitSync = fs.readFileSync(path.join(root, "include", "unit_sync.h"), "utf8");
+  const chip = fs.readFileSync(path.join(root, "include", "chip_identity.h"), "utf8");
+  const table = fs.readFileSync(path.join(root, "partitions_vibscope.csv"), "utf8");
+  assert.match(unitSync, /esp_partition_find_first\(ESP_PARTITION_TYPE_DATA, SETTINGS_SUBTYPE, SETTINGS_PARTITION\)/);
+  assert.match(unitSync, /unitsync::parseSettings\(image, total, settings, &error\)/);
+  assert.doesNotMatch(unitSync, /unit_identity\.h|VIBSCOPE_UNIT_/);
+  assert.match(chip, /esp_efuse_mac_get_default\(mac\)/);
+  assert.match(chip, /"TR-2607-12-%s"/);
+  assert.match(table, /^unitcfg,\s*data,\s*0x40,\s*0x3E0000,\s*0x10000,/m);
+  assert.match(table, /^spiffs,\s*data,\s*spiffs,\s*0x290000,\s*0x150000,/m);
+  assert.match(ini, /\[env:achilles\][\s\S]*?board_build\.partitions\s*=\s*partitions_vibscope\.csv/);
+}
