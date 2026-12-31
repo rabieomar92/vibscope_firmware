@@ -121,10 +121,18 @@ assert.match(source, /The upload response was interrupted, but the saved profile
 assert.match(source, /@font-face\{font-family:'JetBrains Mono'/);
 assert.match(source, /server\.on\("\/assets\/jetbrains-mono\.woff2",\s*HTTP_GET,\s*handleJetBrainsMonoFont\)/);
 assert.match(source, /server\.send_P\(200,\s*PSTR\("font\/woff2"\)/);
-assert.match(source, /\.btn\{[^}]*font-family:'JetBrains Mono',monospace/);
-assert.match(source, /body\{[^}]*font-family:'JetBrains Mono','Cascadia Mono','SFMono-Regular',Consolas,monospace/);
-assert.match(source, /\.brand-word\{font-family:'JetBrains Mono',monospace;font-weight:700\}/);
-assert.match(source, /<h1><span class='brand-word'>IVSS<\/span> Setup<\/h1>/);
+// Setup portal in the vibscope.tech look (scripts/setup_page_look.css).
+assert.match(source, /--navy:#0b2a45;--blue:#1b5e94;--ink:#12202b/);
+assert.match(source, /--mono:'JetBrains Mono'/);
+assert.match(source, /body\{[^}]*font-family:var\(--sans\)/);
+assert.match(source, /\.btn\{[^}]*background:var\(--navy\)[^}]*text-transform:uppercase/);
+assert.match(source, /\.brand-word\{font-family:var\(--mono\);font-weight:700/);
+assert.match(source, /\.check\{[^}]*text-transform:none/);
+assert.match(source, /<title>VibScope Setup<\/title>/);
+assert.match(source, /<span class='brand-word'>VibScope<\/span> Setup/);
+assert.doesNotMatch(source, /#39c1ff|IVSS Setup/);
+assert.doesNotMatch(source, /\.section h2::before\{content:''/);
+assert.match(source, /<h1><span class='brand-word'>VibScope<\/span> Setup<\/h1>/);
 assert.match(source, /profileStorageHealthy/);
 assert.match(source, /sensorProfileLoadedFromStorage/);
 assert.match(source, /const char \*mirrorKey/);

@@ -128,9 +128,10 @@ def apply(root):
     for name, colour in (("Idle", MUTED), ("Busy", BLUE), ("Ok", OK), ("Warn", WARN), ("Fail", FAIL)):
         style.configure(f"{name}.Status.TLabel", foreground=colour, font=fonts.strong)
     # Navy band
-    style.configure("NavyKicker.TLabel", background=NAVY, foreground=ON_NAVY, font=fonts.small)
+    style.configure("NavyKicker.TLabel", background=NAVY, foreground=ON_NAVY, font=fonts.label)
     style.configure("NavyTitle.TLabel", background=NAVY, foreground=WHITE, font=fonts.h1)
     style.configure("NavyText.TLabel", background=NAVY, foreground=ON_NAVY, font=fonts.body)
+    style.configure("StepNumber.TLabel", background=NAVY, foreground=WHITE, font=fonts.slot)
     style.configure("StatValue.TLabel", background=NAVY, foreground=WHITE, font=fonts.stat)
     style.configure("StatLabel.TLabel", background=NAVY, foreground=ON_NAVY, font=fonts.small)
     style.configure("NavyRule.TFrame", background="#24435f")

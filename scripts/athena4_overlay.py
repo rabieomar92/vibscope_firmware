@@ -14,6 +14,8 @@ Applied after the Athena-3 Modbus retry overlay. It adds:
         boards on a shared supply whose sensors start slowly recover sooner.
 """
 
+from pathlib import Path
+
 FIRMWARE_VERSION = "Athena-4"
 
 
@@ -252,3 +254,37 @@ def apply_unit_ap_password(source):
         '#define SETUP_PIN (vibscopeChipSuffix())  // [Athena-4] factory setup AP password',
         'const char *unitSyncFactoryApPassword();  // include/unit_sync.h\n'
         '#define SETUP_PIN (unitSyncFactoryApPassword())  // [Athena-4] factory setup AP password')
+
+
+_SETUP_CSS = Path(__file__).with_name("setup_page_look.css")
+
+
+def apply_setup_page_look(source):
+    """Setup portal in the vibscope.tech look (scripts/setup_page_look.css):
+    white page, navy header band, blue section numbers, square navy buttons,
+    IBM Plex Sans where the phone has it. Also names the page VibScope."""
+    if "--navy:#0b2a45" in source:
+        return source
+    start = source.index("static const char HTML_HEAD[] PROGMEM =")
+    style_start = source.index('  "<style>"\n', start) + len('  "<style>"\n')
+    style_end = source.index('  "</style></head><body>";', style_start)
+    lines = []
+    for line in _SETUP_CSS.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            assert '"' not in line and "\\" not in line, line
+            lines.append('  "' + line + '"\n')
+    source = source[:style_start] + "".join(lines) + source[style_end:]
+    source = _replace(source, "<title>IVSS Setup</title>",
+                      "<meta name='theme-color' content='#0b2a45'><title>VibScope Setup</title>")
+    source = _replace(source, "<h1><span class='brand-word'>IVSS</span> Setup</h1>",
+                      "<h1><span class='brand-word'>VibScope</span> Setup</h1>")
+    source = _replace(source, "<p class='hint' style='padding:0 16px 12px'>",
+                      "<p class='hint' style='padding:0 0 12px 27px'>")
+    source = _replace(source, "<p class='hint'>Default: the full TR serial number. Does not change the Device ID.</p>",
+                      "<p class='hint'>Default: the slot name given by the VibScope Flasher, or the serial "
+                      "number. Does not change the Device ID.</p>")
+    source = _replace(source, "<p class='hint'>Default: the last 12 digits of the Device ID. 8-63 characters to change it.</p>",
+                      "<p class='hint'>Default: the unit password given by the VibScope Flasher, or the last 12 "
+                      "characters of the Device ID. 8-63 characters to change it.</p>")
+    return source.replace("style='color:#39c1ff'", "style='color:var(--blue)'")
