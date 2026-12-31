@@ -17,7 +17,7 @@ import traceback
 from datetime import datetime
 from tkinter import filedialog, messagebox, ttk
 
-from . import APP_NAME, APP_VERSION, board, firmware as firmware_mod, job as job_mod, paths, units
+from . import APP_NAME, APP_VERSION, board, firmware as firmware_mod, job as job_mod, paths, theme, units
 
 MAX_SLOTS = units.MAX_SLOTS
 POLL_MS = 50
@@ -43,7 +43,7 @@ class SecretEntry(ttk.Frame):
         self.shown = tk.BooleanVar(value=False)
         self.toggle = ttk.Checkbutton(self, text="Show", variable=self.shown, command=self._update,
                                       style="Small.TCheckbutton")
-        self.toggle.grid(row=0, column=1, padx=(6, 0))
+        self.toggle.grid(row=0, column=1, padx=(8, 0))
         self.columnconfigure(0, weight=1)
 
     def _update(self):
@@ -55,6 +55,70 @@ class SecretEntry(ttk.Frame):
         self.toggle.configure(state=state)
 
 
+class ScrollArea(ttk.Frame):
+    """A vertically scrolling area: the page scrolls when the window is shorter
+    than its content (small laptop screens), and fills the width otherwise."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.canvas = tk.Canvas(self, background=theme.WHITE, highlightthickness=0, borderwidth=0)
+        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.inner = ttk.Frame(self.canvas)
+        self.window = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self.canvas.configure(yscrollcommand=self.bar.set)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.bar.grid(row=0, column=1, sticky="ns")
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.inner.bind("<Configure>", lambda _e: self._layout())
+        self.canvas.bind("<Configure>", lambda _e: self._layout())
+        self.bind_all("<MouseWheel>", self._wheel, add="+")
+        self.bind_all("<Button-4>", lambda e: self._wheel(e, -1), add="+")
+        self.bind_all("<Button-5>", lambda e: self._wheel(e, 1), add="+")
+
+    def _layout(self):
+        width = self.canvas.winfo_width()
+        needed = self.inner.winfo_reqheight()
+        height = max(needed, self.canvas.winfo_height())
+        self.canvas.itemconfigure(self.window, width=width, height=height)
+        self.canvas.configure(scrollregion=(0, 0, width, needed))
+        if needed <= self.canvas.winfo_height():
+            self.bar.grid_remove()
+            self.canvas.yview_moveto(0)
+        else:
+            self.bar.grid()
+
+    def _wheel(self, event, direction=None):
+        widget = event.widget
+        if not isinstance(widget, tk.Misc) or isinstance(widget, (tk.Text, tk.Listbox)):
+            return  # the log and drop-down lists scroll themselves
+        if not str(widget).startswith(str(self.canvas)):
+            return
+        if self.inner.winfo_reqheight() <= self.canvas.winfo_height():
+            return
+        if direction is None:
+            direction = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(direction * 2, "units")
+
+
+def rule(parent, **grid):
+    line = ttk.Frame(parent, height=1, style="Rule.TFrame")
+    line.grid(sticky="ew", **grid)
+    return line
+
+
+def section(parent, number, title, note=""):
+    """A section heading in the vibscope.tech style: blue number, navy title, rule."""
+    head = ttk.Frame(parent)
+    head.columnconfigure(2, weight=1)
+    ttk.Label(head, text=number, style="Kicker.TLabel").grid(row=0, column=0, sticky="sw", padx=(0, 8))
+    ttk.Label(head, text=title, style="H2.TLabel").grid(row=0, column=1, sticky="sw")
+    if note:
+        ttk.Label(head, text=note, style="Muted.TLabel").grid(row=0, column=2, sticky="se", padx=(12, 0))
+    rule(head, row=1, column=0, columnspan=3, pady=(4, 10))
+    return head
+
+
 class SlotRow:
     def __init__(self, app, parent, slot, row):
         self.slot = slot
@@ -62,19 +126,21 @@ class SlotRow:
         self.profile = tk.StringVar()
         self.status = tk.StringVar(value="")
         self.serial = tk.StringVar(value="")
-        self.number = ttk.Label(parent, text=str(slot), width=3, anchor="center", style="Slot.TLabel")
+        self.number = ttk.Label(parent, text=f"CH{slot}", width=4, anchor="w", style="Slot.TLabel")
         self.name_entry = ttk.Entry(parent, textvariable=self.name, width=22)
-        self.profile_box = ttk.Combobox(parent, textvariable=self.profile, state="readonly", width=26)
-        self.status_label = ttk.Label(parent, textvariable=self.status, width=24, style=STATUS_STYLES["idle"])
-        self.serial_entry = ttk.Entry(parent, textvariable=self.serial, width=25, state="readonly")
-        self.button = ttk.Button(parent, text="Flash", width=7, command=lambda: app.flash_slots([slot]))
-        pad = dict(padx=4, pady=3)
-        self.number.grid(row=row, column=0, **pad)
+        self.profile_box = ttk.Combobox(parent, textvariable=self.profile, state="readonly", width=24)
+        self.status_label = ttk.Label(parent, textvariable=self.status, width=22, style=STATUS_STYLES["idle"])
+        self.serial_entry = ttk.Entry(parent, textvariable=self.serial, width=24, state="readonly",
+                                      font=app.fonts.mono)
+        self.button = ttk.Button(parent, text="FLASH", style="Small.TButton",
+                                 command=lambda: app.flash_slots([slot]))
+        pad = dict(padx=(0, 10), pady=3)
+        self.number.grid(row=row, column=0, sticky="w", **pad)
         self.name_entry.grid(row=row, column=1, sticky="ew", **pad)
         self.profile_box.grid(row=row, column=2, sticky="ew", **pad)
         self.status_label.grid(row=row, column=3, sticky="w", **pad)
         self.serial_entry.grid(row=row, column=4, sticky="ew", **pad)
-        self.button.grid(row=row, column=5, **pad)
+        self.button.grid(row=row, column=5, sticky="e", pady=3)
         self.widgets = (self.number, self.name_entry, self.profile_box, self.status_label,
                         self.serial_entry, self.button)
 
@@ -111,7 +177,8 @@ class FlasherApp:
         self.firmware_problem = ""
         self.log_file = None
 
-        self._setup_style()
+        self.fonts = theme.apply(root)
+        self.mono = self.fonts.mono
         self._build()
         self._load_firmware()
         self._open_log_file()
@@ -127,216 +194,250 @@ class FlasherApp:
         self.root.after(POLL_MS, self._poll_events)
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
-    # --- look ------------------------------------------------------------------
-
-    def _setup_style(self):
-        style = ttk.Style(self.root)
-        for theme in ("vista", "winnative", "clam"):
-            if theme in style.theme_names():
-                style.theme_use(theme)
-                break
-        base = ("Segoe UI", 10) if sys.platform == "win32" else ("TkDefaultFont", 10)
-        self.mono = ("Consolas", 9) if sys.platform == "win32" else ("TkFixedFont", 9)
-        style.configure("Title.TLabel", font=(base[0], 15, "bold"))
-        style.configure("Sub.TLabel", foreground="#5f6368")
-        style.configure("Hint.TLabel", foreground="#5f6368")
-        style.configure("Head.TLabel", font=(base[0], 9, "bold"), foreground="#3c4043")
-        style.configure("Slot.TLabel", font=(base[0], 10, "bold"))
-        style.configure("Small.TCheckbutton", font=(base[0], 9))
-        style.configure("Banner.TLabel", foreground="#ffffff", background="#b3261e", padding=(10, 6))
-        style.configure("Accent.TButton", font=(base[0], 10, "bold"))
-        style.configure("Idle.Status.TLabel", foreground="#5f6368")
-        style.configure("Busy.Status.TLabel", foreground="#0b57d0")
-        style.configure("Ok.Status.TLabel", foreground="#146c2e")
-        style.configure("Warn.Status.TLabel", foreground="#8a5300")
-        style.configure("Fail.Status.TLabel", foreground="#b3261e")
-        style.configure("Stage.TLabel", font=(base[0], 10, "bold"))
-
     # --- layout ------------------------------------------------------------------
 
     def _build(self):
         root = self.root
         root.title(f"{APP_NAME} {APP_VERSION}")
-        root.minsize(980, 680)
+        root.minsize(1040, 560)
         root.columnconfigure(0, weight=1)
-        root.rowconfigure(4, weight=1)
-        outer = dict(padx=12, sticky="nsew")
+        root.rowconfigure(3, weight=1)
+        pad_x = 28
 
-        # Header
-        header = ttk.Frame(root)
-        header.grid(row=0, column=0, pady=(10, 4), **outer)
-        header.columnconfigure(1, weight=1)
-        ttk.Label(header, text=APP_NAME, style="Title.TLabel").grid(row=0, column=0, sticky="w")
-        self.firmware_label = ttk.Label(header, text="", style="Sub.TLabel")
-        self.firmware_label.grid(row=0, column=1, sticky="e")
+        # Header bar: logo left, data folder right (as the site's top bar)
+        header = ttk.Frame(root, padding=(pad_x, 12, pad_x, 12))
+        header.grid(row=0, column=0, sticky="ew")
+        header.columnconfigure(2, weight=1)
+        ttk.Label(header, text="VibScope", style="Logo.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(header, text="UNIT FLASHER", style="Product.TLabel").grid(row=0, column=1, sticky="w",
+                                                                         padx=(14, 0), pady=(4, 0))
         folder = ttk.Frame(header)
-        folder.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(2, 0))
-        folder.columnconfigure(1, weight=1)
-        ttk.Label(folder, text="Data folder:", style="Sub.TLabel").grid(row=0, column=0, sticky="w")
-        self.data_label = ttk.Label(folder, text="", style="Sub.TLabel")
-        self.data_label.grid(row=0, column=1, sticky="w", padx=(6, 0))
-        ttk.Button(folder, text="Open", width=7, command=self.open_data_folder).grid(row=0, column=2, padx=(6, 0))
-        ttk.Button(folder, text="Change\u2026", width=9, command=self.change_data_folder).grid(row=0, column=3, padx=(6, 0))
+        folder.grid(row=0, column=2, sticky="e")
+        ttk.Label(folder, text="Data folder", style="Muted.TLabel").grid(row=0, column=0, padx=(0, 6))
+        self.data_label = ttk.Label(folder, text="", style="Muted.TLabel")
+        self.data_label.grid(row=0, column=1, padx=(0, 6))
+        ttk.Button(folder, text="Open", style="Link.TButton", width=5,
+                   command=self.open_data_folder).grid(row=0, column=2)
+        ttk.Button(folder, text="Change\u2026", style="Link.TButton", width=8,
+                   command=self.change_data_folder).grid(row=0, column=3)
 
-        self.banner = ttk.Label(root, text="", style="Banner.TLabel", wraplength=900)
-        self.banner.grid(row=1, column=0, pady=(4, 0), **outer)
+        # Navy band: what this does, and the facts that matter right now
+        band = ttk.Frame(root, style="Navy.TFrame", padding=(pad_x, 18, pad_x, 16))
+        band.grid(row=1, column=0, sticky="ew")
+        band.columnconfigure(0, weight=1)
+        ttk.Label(band, text="Flash VibScope boards over USB", style="NavyKicker.TLabel").grid(
+            row=0, column=0, sticky="w")
+        ttk.Label(band, text="One firmware. Every board set up in one pass.",
+                  style="NavyTitle.TLabel").grid(row=1, column=0, sticky="w", pady=(2, 0))
+        stats = ttk.Frame(band, style="Navy.TFrame")
+        stats.grid(row=0, column=1, rowspan=2, sticky="e")
+        self.stat_values = {}
+        for column, (key, label) in enumerate((("firmware", "firmware"), ("boards", "boards in this unit"),
+                                               ("port", "USB port"), ("network", "WiFi and MQTT"))):
+            cell = ttk.Frame(stats, style="Navy.TFrame")
+            cell.grid(row=0, column=column, sticky="w", padx=(28 if column else 0, 0))
+            value = ttk.Label(cell, text="\u2013", style="StatValue.TLabel")
+            value.grid(row=0, column=0, sticky="w")
+            ttk.Label(cell, text=label, style="StatLabel.TLabel").grid(row=1, column=0, sticky="w")
+            self.stat_values[key] = value
+
+        self.banner = ttk.Label(root, text="", style="Banner.TLabel", wraplength=980)
+        self.banner.grid(row=2, column=0, sticky="ew", padx=pad_x, pady=(12, 0))
         self.banner.grid_remove()
 
-        # 1. Unit and slots
-        unit_box = ttk.LabelFrame(root, text=" 1  Unit and boards ", padding=(10, 6))
-        unit_box.grid(row=2, column=0, pady=(8, 4), **outer)
+        scroll_area = ScrollArea(root)
+        scroll_area.grid(row=3, column=0, sticky="nsew")
+        body = scroll_area.inner
+        body.configure(padding=(pad_x, 16, pad_x, 18))
+        body.columnconfigure(0, weight=1)
+        body.rowconfigure(2, weight=1)
+
+        # 01 Unit and boards
+        unit_box = ttk.Frame(body)
+        unit_box.grid(row=0, column=0, sticky="ew")
         unit_box.columnconfigure(0, weight=1)
+        section(unit_box, "01", "Unit and boards").grid(row=0, column=0, sticky="ew")
         top = ttk.Frame(unit_box)
-        top.grid(row=0, column=0, sticky="ew")
+        top.grid(row=1, column=0, sticky="ew")
         self.unit = tk.StringVar()
         self.customer = tk.StringVar()
         self.slot_count = tk.IntVar(value=4)
         ttk.Label(top, text="Unit").grid(row=0, column=0, sticky="w")
-        self.unit_box = ttk.Combobox(top, textvariable=self.unit, width=20)
-        self.unit_box.grid(row=0, column=1, sticky="w", padx=(6, 4))
+        self.unit_box = ttk.Combobox(top, textvariable=self.unit, width=18)
+        self.unit_box.grid(row=0, column=1, sticky="w", padx=(8, 6))
         self.unit_box.bind("<<ComboboxSelected>>", lambda _e: self.load_unit())
         self.unit_box.bind("<Return>", lambda _e: self.load_unit())
-        self.new_button = ttk.Button(top, text="New unit", command=self.new_unit)
-        self.new_button.grid(row=0, column=2, padx=4)
-        ttk.Label(top, text="Customer").grid(row=0, column=3, sticky="w", padx=(16, 0))
-        self.customer_entry = ttk.Entry(top, textvariable=self.customer, width=26)
-        self.customer_entry.grid(row=0, column=4, sticky="w", padx=(6, 4))
-        ttk.Label(top, text="Boards").grid(row=0, column=5, sticky="w", padx=(16, 0))
+        self.new_button = ttk.Button(top, text="NEW UNIT", style="Small.TButton", command=self.new_unit)
+        self.new_button.grid(row=0, column=2)
+        ttk.Label(top, text="Customer").grid(row=0, column=3, sticky="w", padx=(24, 0))
+        self.customer_entry = ttk.Entry(top, textvariable=self.customer, width=24)
+        self.customer_entry.grid(row=0, column=4, sticky="w", padx=(8, 0))
+        ttk.Label(top, text="Boards").grid(row=0, column=5, sticky="w", padx=(24, 0))
         self.count_box = ttk.Spinbox(top, from_=1, to=MAX_SLOTS, textvariable=self.slot_count, width=4,
                                      state="readonly", command=self.on_slot_count)
-        self.count_box.grid(row=0, column=6, sticky="w", padx=(6, 4))
-        self.save_button = ttk.Button(top, text="Save", command=self.save_clicked)
-        self.save_button.grid(row=0, column=7, padx=(16, 0))
-        top.columnconfigure(8, weight=1)
+        self.count_box.grid(row=0, column=6, sticky="w", padx=(8, 0))
+        top.columnconfigure(7, weight=1)
+        self.save_button = ttk.Button(top, text="SAVE", style="Small.TButton", command=self.save_clicked)
+        self.save_button.grid(row=0, column=8, sticky="e")
         self.ap_password = tk.StringVar()
         password_row = ttk.Frame(unit_box)
-        password_row.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        password_row.grid(row=2, column=0, sticky="ew", pady=(10, 0))
         ttk.Label(password_row, text="Setup WiFi password").grid(row=0, column=0, sticky="w")
-        self.ap_password_entry = SecretEntry(password_row, self.ap_password, width=26)
-        self.ap_password_entry.grid(row=0, column=1, sticky="w", padx=(6, 8))
-        ttk.Label(password_row, text="Password of every board's setup WiFi, 8-63 characters. "
-                                     "Leave empty to use each board's serial (last 12 characters).",
-                  style="Hint.TLabel").grid(row=0, column=2, sticky="w")
+        self.ap_password_entry = SecretEntry(password_row, self.ap_password, width=24)
+        self.ap_password_entry.grid(row=0, column=1, sticky="w", padx=(8, 14))
+        ttk.Label(password_row, text="The same for every board, 8-63 characters. Empty: each board's serial "
+                                     "(last 12 characters).", style="Muted.TLabel").grid(row=0, column=2, sticky="w")
 
         table = ttk.Frame(unit_box)
-        table.grid(row=2, column=0, sticky="ew", pady=(8, 0))
+        table.grid(row=3, column=0, sticky="ew", pady=(14, 0))
         for column, weight in ((1, 3), (2, 3), (3, 2), (4, 2)):
             table.columnconfigure(column, weight=weight)
-        for column, text in enumerate(("Slot", "Name (setup WiFi and dashboard)", "Sensor profile",
-                                       "Status", "Serial number", "")):
-            ttk.Label(table, text=text, style="Head.TLabel").grid(row=0, column=column, sticky="w", padx=4)
+        head = ttk.Frame(table, style="Pale.TFrame")
+        head.grid(row=0, column=0, columnspan=6, sticky="nsew")
+        for column, text in enumerate(("SLOT", "NAME  (SETUP WIFI AND DASHBOARD)", "SENSOR PROFILE",
+                                       "STATUS", "SERIAL NUMBER", "")):
+            ttk.Label(table, text=text, style="Head.TLabel").grid(row=0, column=column, sticky="w",
+                                                                 padx=(8 if column == 0 else 0, 10), pady=6)
         self.rows = [SlotRow(self, table, slot, slot) for slot in range(1, MAX_SLOTS + 1)]
         self._previous_unit = ""
         self.unit.trace_add("write", lambda *_a: self._unit_renamed())
 
-        # Bottom: network (left) and flashing (right)
-        bottom = ttk.Frame(root)
-        bottom.grid(row=3, column=0, pady=4, **outer)
-        bottom.columnconfigure(0, weight=1, uniform="half")
-        bottom.columnconfigure(1, weight=1, uniform="half")
-        self._build_network(bottom)
-        self._build_flash(bottom)
+        # 02 WiFi and MQTT | 03 Flash
+        middle = ttk.Frame(body)
+        middle.grid(row=1, column=0, sticky="ew", pady=(22, 0))
+        middle.columnconfigure(0, weight=1, uniform="half")
+        middle.columnconfigure(1, weight=1, uniform="half")
+        self._build_network(middle)
+        self._build_flash(middle)
 
         # Log
-        log_box = ttk.LabelFrame(root, text=" Log ", padding=(8, 4))
-        log_box.grid(row=4, column=0, pady=(4, 10), **outer)
+        log_box = ttk.Frame(body)
+        log_box.grid(row=2, column=0, sticky="nsew", pady=(18, 0))
         log_box.columnconfigure(0, weight=1)
-        log_box.rowconfigure(0, weight=1)
-        self.log_text = tk.Text(log_box, height=8, wrap="word", font=self.mono, state="disabled",
-                                relief="flat", borderwidth=0, background="#f8f9fa", foreground="#202124")
+        log_box.rowconfigure(1, weight=1)
+        log_head = ttk.Frame(log_box)
+        log_head.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 6))
+        log_head.columnconfigure(0, weight=1)
+        ttk.Label(log_head, text="LOG", style="Product.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Button(log_head, text="Copy", style="Link.TButton", width=5,
+                   command=self.copy_log).grid(row=0, column=1)
+        ttk.Button(log_head, text="Clear", style="Link.TButton", width=5,
+                   command=self.clear_log).grid(row=0, column=2)
+        self.log_text = tk.Text(log_box, height=7, wrap="word", font=self.fonts.mono, state="disabled",
+                                relief="flat", borderwidth=0, background=theme.PALE, foreground=theme.INK,
+                                padx=12, pady=8, highlightthickness=0, insertbackground=theme.INK,
+                                selectbackground=theme.BLUE, selectforeground=theme.WHITE)
         scroll = ttk.Scrollbar(log_box, orient="vertical", command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=scroll.set)
-        self.log_text.grid(row=0, column=0, sticky="nsew")
-        scroll.grid(row=0, column=1, sticky="ns")
-        self.log_text.tag_configure("error", foreground="#b3261e")
-        self.log_text.tag_configure("ok", foreground="#146c2e")
-        self.log_text.tag_configure("dim", foreground="#80868b")
-        log_buttons = ttk.Frame(log_box)
-        log_buttons.grid(row=1, column=0, columnspan=2, sticky="e", pady=(4, 0))
-        ttk.Button(log_buttons, text="Copy log", command=self.copy_log).grid(row=0, column=0, padx=4)
-        ttk.Button(log_buttons, text="Clear", command=self.clear_log).grid(row=0, column=1)
+        self.log_text.grid(row=1, column=0, sticky="nsew")
+        scroll.grid(row=1, column=1, sticky="ns")
+        self.log_text.tag_configure("error", foreground=theme.FAIL)
+        self.log_text.tag_configure("ok", foreground=theme.OK)
+        self.log_text.tag_configure("dim", foreground=theme.MUTED)
 
     def _build_network(self, parent):
-        box = ttk.LabelFrame(parent, text=" 2  WiFi and MQTT (optional) ", padding=(10, 6))
-        box.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        box = ttk.Frame(parent)
+        box.grid(row=0, column=0, sticky="nsew", padx=(0, 18))
         box.columnconfigure(1, weight=1)
+        section(box, "02", "WiFi and MQTT", "optional").grid(row=0, column=0, columnspan=2, sticky="ew")
         self.net_enabled = tk.BooleanVar(value=False)
         self.net = {field: tk.StringVar() for field in units.NETWORK_FIELDS}
         self.net["port"].set("1883")
-        self.net_check = ttk.Checkbutton(box, text="Give every board these settings now (no phone setup needed)",
+        self.net_check = ttk.Checkbutton(box, text="Give every board these settings now (no phone setup)",
                                          variable=self.net_enabled, command=self._update_network_state)
-        self.net_check.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        self.net_check.grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 6))
         self.net_widgets = []
 
         def add(row, label, widget):
             ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", pady=2)
-            widget.grid(row=row, column=1, sticky="ew", pady=2, padx=(8, 0))
+            widget.grid(row=row, column=1, sticky="ew", pady=2, padx=(12, 0))
             self.net_widgets.append(widget)
 
-        add(1, "WiFi name", ttk.Entry(box, textvariable=self.net["ssid"]))
-        add(2, "WiFi password", SecretEntry(box, self.net["password"]))
-        add(3, "Enterprise user", ttk.Entry(box, textvariable=self.net["enterpriseUser"]))
+        add(2, "WiFi name", ttk.Entry(box, textvariable=self.net["ssid"]))
+        add(3, "WiFi password", SecretEntry(box, self.net["password"]))
+        add(4, "Enterprise user", ttk.Entry(box, textvariable=self.net["enterpriseUser"]))
         broker = ttk.Frame(box)
         broker.columnconfigure(0, weight=1)
         ttk.Entry(broker, textvariable=self.net["broker"]).grid(row=0, column=0, sticky="ew")
-        ttk.Label(broker, text="Port").grid(row=0, column=1, padx=(8, 4))
+        ttk.Label(broker, text="Port").grid(row=0, column=1, padx=(10, 6))
         ttk.Entry(broker, textvariable=self.net["port"], width=7).grid(row=0, column=2)
-        add(4, "MQTT broker", broker)
-        add(5, "MQTT user", ttk.Entry(box, textvariable=self.net["mqttUser"]))
-        add(6, "MQTT password", SecretEntry(box, self.net["mqttPassword"]))
+        add(5, "MQTT broker", broker)
+        add(6, "MQTT user", ttk.Entry(box, textvariable=self.net["mqttUser"]))
+        add(7, "MQTT password", SecretEntry(box, self.net["mqttPassword"]))
         ttk.Label(box, text="Leave Enterprise user empty for a normal home or office WiFi.",
-                  style="Hint.TLabel").grid(row=7, column=0, columnspan=2, sticky="w", pady=(4, 0))
+                  style="Muted.TLabel").grid(row=8, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self.net_enabled.trace_add("write", lambda *_a: self._update_stats())
 
     def _build_flash(self, parent):
-        box = ttk.LabelFrame(parent, text=" 3  Flash ", padding=(10, 6))
-        box.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+        box = ttk.Frame(parent)
+        box.grid(row=0, column=1, sticky="nsew", padx=(18, 0))
         box.columnconfigure(1, weight=1)
+        section(box, "03", "Flash").grid(row=0, column=0, columnspan=3, sticky="ew")
         self.port = tk.StringVar()
-        ttk.Label(box, text="USB port").grid(row=0, column=0, sticky="w")
+        ttk.Label(box, text="USB port").grid(row=1, column=0, sticky="w")
         self.port_box = ttk.Combobox(box, textvariable=self.port, state="readonly")
-        self.port_box.grid(row=0, column=1, sticky="ew", padx=(8, 4))
-        self.refresh_button = ttk.Button(box, text="Refresh", command=self.refresh_ports)
-        self.refresh_button.grid(row=0, column=2)
-        self.port_hint = ttk.Label(box, text="", style="Hint.TLabel")
-        self.port_hint.grid(row=1, column=1, columnspan=2, sticky="w", padx=(8, 0))
+        self.port_box.grid(row=1, column=1, sticky="ew", padx=(12, 8))
+        self.port_box.bind("<<ComboboxSelected>>", lambda _e: self._update_stats())
+        self.refresh_button = ttk.Button(box, text="REFRESH", style="Small.TButton", command=self.refresh_ports)
+        self.refresh_button.grid(row=1, column=2)
+        self.port_hint = ttk.Label(box, text="", style="Muted.TLabel")
+        self.port_hint.grid(row=2, column=1, columnspan=2, sticky="w", padx=(12, 0), pady=(2, 0))
 
         self.check_current = tk.BooleanVar(value=bool(self.prefs.get("checkCurrent", True)))
         self.auto_port = tk.BooleanVar(value=bool(self.prefs.get("autoPort", True)))
         ttk.Checkbutton(box, text="Check what each board runs before overwriting it",
-                        variable=self.check_current).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+                        variable=self.check_current).grid(row=3, column=0, columnspan=3, sticky="w", pady=(10, 2))
         ttk.Checkbutton(box, text="Follow the board if its USB port changes",
-                        variable=self.auto_port).grid(row=3, column=0, columnspan=3, sticky="w")
+                        variable=self.auto_port).grid(row=4, column=0, columnspan=3, sticky="w")
 
         buttons = ttk.Frame(box)
-        buttons.grid(row=4, column=0, columnspan=3, sticky="ew", pady=(10, 4))
+        buttons.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(14, 0))
         buttons.columnconfigure(0, weight=1)
-        self.flash_all_button = ttk.Button(buttons, text="Flash all boards", style="Accent.TButton",
+        self.flash_all_button = ttk.Button(buttons, text="FLASH ALL BOARDS", style="Primary.TButton",
                                            command=self.flash_all)
         self.flash_all_button.grid(row=0, column=0, sticky="ew")
-        self.stop_button = ttk.Button(buttons, text="Stop", command=self.stop_clicked, state="disabled")
-        self.stop_button.grid(row=0, column=1, padx=(8, 0))
+        self.stop_button = ttk.Button(buttons, text="STOP", command=self.stop_clicked, state="disabled")
+        self.stop_button.grid(row=0, column=1, padx=(10, 0), sticky="ns")
 
         self.stage = tk.StringVar(value="Ready.")
-        ttk.Label(box, textvariable=self.stage, style="Stage.TLabel").grid(row=5, column=0, columnspan=3,
-                                                                           sticky="w", pady=(6, 2))
+        ttk.Label(box, textvariable=self.stage, style="Stage.TLabel").grid(row=6, column=0, columnspan=3,
+                                                                           sticky="w", pady=(12, 4))
         self.progress = ttk.Progressbar(box, mode="determinate", maximum=100)
-        self.progress.grid(row=6, column=0, columnspan=3, sticky="ew")
+        self.progress.grid(row=7, column=0, columnspan=3, sticky="ew")
         ttk.Label(box, text="Flash all asks you to move the USB cable to each board in turn.",
-                  style="Hint.TLabel", wraplength=420).grid(row=7, column=0, columnspan=3, sticky="w", pady=(6, 0))
+                  style="Muted.TLabel", wraplength=440).grid(row=8, column=0, columnspan=3, sticky="w", pady=(8, 0))
+
+    def _update_stats(self):
+        """Keep the navy band's facts current."""
+        if not hasattr(self, "stat_values"):
+            return
+        values = {
+            "firmware": self.firmware.name if self.firmware else "missing",
+            "boards": str(self._count()) if hasattr(self, "slot_count") else "\u2013",
+            "port": self.selected_port() or "none",
+            "network": "set now" if getattr(self, "net_enabled", None) and self.net_enabled.get() else "phone setup",
+        }
+        for key, value in values.items():
+            self.stat_values[key].configure(text=value)
 
     # --- startup -------------------------------------------------------------------
 
     def _load_firmware(self):
         try:
             self.firmware = firmware_mod.load()
-            built = f", built {self.firmware.built}" if self.firmware.built else ""
-            self.firmware_label.configure(text=f"Firmware {self.firmware.label}{built}")
+            self.log(f"Firmware {self.firmware.label}" + (f", built {self.firmware.built}" if self.firmware.built else "")
+                     + ".", "dim")
         except firmware_mod.FirmwareError as error:
             self.firmware = None
             self.firmware_problem = str(error)
-            self.firmware_label.configure(text="No firmware")
             self.show_banner(str(error))
-        self.data_label.configure(text=str(self.store.data_dir))
+        self.data_label.configure(text=self._short_path(self.store.data_dir))
+        self._update_stats()
+
+    @staticmethod
+    def _short_path(path, limit=52):
+        text = str(path)
+        return text if len(text) <= limit else "\u2026" + text[-(limit - 1):]
 
     def _open_log_file(self):
         try:
@@ -405,7 +506,7 @@ class FlasherApp:
             return
         self.prefs.set("dataDir", chosen)
         self.store = units.Store(self.prefs.data_dir())
-        self.data_label.configure(text=str(self.store.data_dir))
+        self.data_label.configure(text=self._short_path(self.store.data_dir))
         self.log(f"Data folder: {self.store.data_dir}")
         self.refresh_units()
         self.new_unit()
@@ -438,6 +539,7 @@ class FlasherApp:
             return 1
 
     def on_slot_count(self):
+        self._update_stats()
         count = self._count()
         unit = self.unit.get().strip()
         for row in self.rows:
@@ -595,6 +697,7 @@ class FlasherApp:
             self.port_hint.configure(text="No board found. Plug in the USB cable, then press Refresh.")
         else:
             self.port_hint.configure(text=f"{len(labels)} port(s) found.")
+        self._update_stats()
         return ports
 
     def selected_port(self):
@@ -905,17 +1008,19 @@ class _Dialog(tk.Toplevel):
         self.title(title)
         self.transient(parent)
         self.resizable(False, False)
+        self.configure(background=theme.WHITE)
         self.answer = None
-        self.body = ttk.Frame(self, padding=16)
-        self.body.grid(row=0, column=0, sticky="nsew")
+        ttk.Frame(self, style="Navy.TFrame", height=6).grid(row=0, column=0, sticky="ew")
+        self.body = ttk.Frame(self, padding=(24, 18, 24, 20))
+        self.body.grid(row=1, column=0, sticky="nsew")
         self.protocol("WM_DELETE_WINDOW", self._close)
 
     def _buttons(self, specs, default):
         row = ttk.Frame(self.body)
         row.grid(row=10, column=0, sticky="e", pady=(14, 0))
         for column, (text, value) in enumerate(specs):
-            button = ttk.Button(row, text=text, command=lambda v=value: self._finish(v),
-                                style="Accent.TButton" if value == default else "TButton")
+            button = ttk.Button(row, text=text.upper(), command=lambda v=value: self._finish(v),
+                                style="Primary.TButton" if value == default else "TButton")
             button.grid(row=0, column=column, padx=(8 if column else 0, 0))
             if value == default:
                 button.focus_set()
@@ -948,8 +1053,8 @@ class ConnectDialog(_Dialog):
 
     def __init__(self, parent, slot, name, position, total):
         super().__init__(parent, "Connect the next board")
-        ttk.Label(self.body, text=f"Board {position} of {total}", style="Sub.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Label(self.body, text=f"Slot {slot}: {name}", style="Title.TLabel").grid(row=1, column=0, sticky="w")
+        ttk.Label(self.body, text=f"Board {position} of {total}", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(self.body, text=f"Slot {slot}: {name}", style="H2.TLabel").grid(row=1, column=0, sticky="w")
         ttk.Label(self.body, wraplength=380, justify="left",
                   text=f"Connect the USB cable to the board for slot {slot}, then click Flash.\n"
                        "The board's power must stay on while it is flashed.").grid(row=2, column=0, sticky="w", pady=(8, 0))
@@ -962,7 +1067,7 @@ class FailureDialog(_Dialog):
 
     def __init__(self, parent, slot, name, reason):
         super().__init__(parent, f"Slot {slot} was not flashed")
-        ttk.Label(self.body, text=f"Slot {slot}: {name}", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(self.body, text=f"Slot {slot}: {name}", style="H2.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(self.body, text=reason, wraplength=440, justify="left").grid(row=1, column=0, sticky="w", pady=(8, 0))
         self._buttons([("Stop", "stop"), ("Skip", "skip"), ("Try again", "retry")], "retry")
         self._show()
@@ -973,11 +1078,12 @@ class SummaryDialog(_Dialog):
 
     def __init__(self, parent, unit, summary, networked, custom_password=False):
         super().__init__(parent, f"{unit}: flashing finished")
-        ttk.Label(self.body, text=f"{unit}", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(self.body, text=f"{unit}", style="H2.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Label(self.body, text="Write the serial numbers on the boards' labels.",
-                  style="Sub.TLabel").grid(row=1, column=0, sticky="w")
+                  style="Muted.TLabel").grid(row=1, column=0, sticky="w")
         text = tk.Text(self.body, width=78, height=min(10, summary.count("\n") + 2), wrap="none",
-                       font=("Consolas", 9) if sys.platform == "win32" else ("TkFixedFont", 9))
+                       font=getattr(parent, "vs_mono", ("Consolas", 9)), relief="flat", borderwidth=0,
+                       background=theme.PALE, foreground=theme.INK, padx=10, pady=8, highlightthickness=0)
         text.insert("1.0", summary)
         text.configure(state="disabled")
         text.grid(row=2, column=0, sticky="ew", pady=(8, 0))
@@ -991,8 +1097,8 @@ class SummaryDialog(_Dialog):
         self.summary = summary
         row = ttk.Frame(self.body)
         row.grid(row=10, column=0, sticky="e", pady=(14, 0))
-        ttk.Button(row, text="Copy", command=self._copy).grid(row=0, column=0)
-        close = ttk.Button(row, text="Close", style="Accent.TButton", command=lambda: self._finish("close"))
+        ttk.Button(row, text="COPY", command=self._copy).grid(row=0, column=0)
+        close = ttk.Button(row, text="CLOSE", style="Primary.TButton", command=lambda: self._finish("close"))
         close.grid(row=0, column=1, padx=(8, 0))
         close.focus_set()
         self.bind("<Return>", lambda _e: self._finish("close"))
@@ -1018,6 +1124,7 @@ def _enable_dpi_awareness():
 
 def main():
     _enable_dpi_awareness()
+    theme.load_fonts()
     root = tk.Tk()
     icon = paths.resource_dir() / "vibscope.ico"
     if sys.platform == "win32" and icon.is_file():
@@ -1025,7 +1132,9 @@ def main():
             root.iconbitmap(default=str(icon))
         except tk.TclError:
             pass
-    root.geometry("1120x780")
+    height = min(880, root.winfo_screenheight() - 90)
+    width = min(1180, root.winfo_screenwidth() - 40)
+    root.geometry(f"{width}x{height}")
 
     def report(exc_type, value, tb):
         detail = "".join(traceback.format_exception(exc_type, value, tb))

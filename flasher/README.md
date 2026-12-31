@@ -6,6 +6,11 @@ Copy it to any Windows 10 or 11 PC and double-click it: no Python, PlatformIO,
 drivers bundle or internet connection is needed. The PC needs the USB driver of
 the board's USB chip (CP210x or CH340), which Windows normally installs by itself.
 
+The window follows the vibscope.tech look: IBM Plex Sans and JetBrains Mono
+(both under the SIL Open Font License, bundled in `vibscope_flasher/fonts/`
+and loaded only while the program runs; nothing is installed), navy and blue
+on white, square buttons. On a short screen the page scrolls.
+
 ## Flash a unit
 
 1. Double-click **VibScope Flasher.exe**.

@@ -331,3 +331,11 @@ def test_job_writes_and_checks_setup_password(monkeypatch):
                                                   "profile yes, network no, setup password serial."))
     result = job.run(make_job(ap_password="Plant#2026"), FW, REPORT, threading.Event())
     assert result.ok and not result.verified and "serial setup WiFi password" in result.warnings[0]
+
+
+def test_bundled_fonts_present_and_licensed():
+    from vibscope_flasher import theme
+    for name in theme.FONT_FILES:
+        assert (theme.font_dir() / name).stat().st_size > 10000, name
+    assert (theme.font_dir() / "OFL-IBM-Plex.txt").is_file()
+    assert (theme.font_dir() / "OFL-JetBrains-Mono.txt").is_file()

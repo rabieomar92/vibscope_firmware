@@ -24,6 +24,7 @@ def main():
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile", "--windowed",
         "--name", "VibScope Flasher",
         "--add-data", f"{RESOURCES}{separator}vibscope_flasher/resources",
+        "--add-data", f"{FLASHER / 'vibscope_flasher' / 'fonts'}{separator}vibscope_flasher/fonts",
         "--collect-all", "esptool",          # esptool's flasher stubs are data files
         "--hidden-import", "serial.tools.list_ports",
         "--exclude-module", "matplotlib", "--exclude-module", "numpy",
