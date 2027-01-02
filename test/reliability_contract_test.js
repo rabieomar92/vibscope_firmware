@@ -169,7 +169,15 @@ assert.match(source, /WiFi\.setSleep\(WIFI_PS_MIN_MODEM\)/);
 assert.match(source, /WiFi\.getSleep\(\)\s*==\s*WIFI_PS_MIN_MODEM/);
 assert.match(source, /WiFi\.setTxPower\(WIFI_POWER_11dBm\)/);
 assert.match(source, /SETUP_AP_HEALTHY_WINDOW_MS\s*=\s*10UL\s*\*\s*60UL\s*\*\s*1000UL/);
-assert.match(source, /if \(sensorOk && nodeServerHeartbeatFresh\(lastPublishOkMs\)\)\s*\{\s*armSetupApLifetimeAfterHealthyPublish\(\);/);
+assert.match(source, /if \(sensorOk && nodeServerHeartbeatFresh\(lastPublishOkMs\)\)\s*\{\s*armSetupApLifetimeAfterHealthyPublish\(true\);/);
+// Heat fix: a board whose sensor is faulty must not keep its SoftAP (which
+// stops WiFi modem sleep) open for ever once the network path is proven.
+assert.match(source, /SETUP_AP_SENSOR_FAULT_WINDOW_MS\s*=\s*30UL\s*\*\s*60UL\s*\*\s*1000UL/);
+assert.match(source, /\} else if \(nodeServerHeartbeatFresh\(lastPublishOkMs\)\) \{\s*armSetupApLifetimeAfterHealthyPublish\(false\);/);
+assert.match(source, /millis\(\) - setupApHealthyPublishMs < setupApCloseWindowMs/);
+assert.match(source, /setupApCloseWindowMs = sensorValid \? SETUP_AP_HEALTHY_WINDOW_MS\s*:\s*SETUP_AP_SENSOR_FAULT_WINDOW_MS;/);
+// Valid data arriving during the 30 min window switches to the 10 min one.
+assert.match(source, /if \(sensorValid && setupApCloseWindowMs != SETUP_AP_HEALTHY_WINDOW_MS\) \{\s*setupApHealthyPublishMs = millis\(\);\s*setupApCloseWindowMs = SETUP_AP_HEALTHY_WINDOW_MS;/);
 assert.match(source, /server\.stop\(\)/);
 assert.match(source, /WiFi\.softAPdisconnect\(true\)/);
 assert.match(source, /WiFi\.mode\(setupApStarted \? WIFI_AP_STA : WIFI_STA\)/);

@@ -288,3 +288,98 @@ def apply_setup_page_look(source):
                       "<p class='hint'>Default: the unit password given by the VibScope Flasher, or the last 12 "
                       "characters of the Device ID. 8-63 characters to change it.</p>")
     return source.replace("style='color:#39c1ff'", "style='color:var(--blue)'")
+
+
+def apply_setup_ap_sensor_fault_close(source):
+    """Heat fix. The setup AP closed only 10 min after a publish with a valid
+    sensor frame, so a board without a working sensor kept its AP open for
+    ever. The ESP32 cannot modem-sleep while it is a SoftAP (beacons and
+    receiver stay on), so such a board ran hot in its closed casing.
+
+    Now, once the network path is proven (telemetry accepted by MQTT and a
+    fresh dashboard heartbeat), a board whose sensor is faulty closes its AP
+    after 30 min. That leaves time on site to upload a corrected sensor
+    profile. Valid telemetry keeps the 10 min window, and starts it afresh if
+    it arrives during a 30 min one. Network or server outages reopen the AP as
+    before; a power cycle or setup trigger still opens it."""
+    if "SETUP_AP_SENSOR_FAULT_WINDOW_MS" in source:
+        return source
+    source = _replace(
+        source,
+        "const unsigned long SETUP_AP_HEALTHY_WINDOW_MS   = 10UL * 60UL * 1000UL; // close AP 10 min after first valid MQTT publish\n",
+        "const unsigned long SETUP_AP_HEALTHY_WINDOW_MS   = 10UL * 60UL * 1000UL; // close AP 10 min after first valid MQTT publish\n"
+        "// [Athena-4] Network and dashboard proven, sensor faulty: close the AP after\n"
+        "// 30 min. An open SoftAP stops WiFi modem sleep and heats the board.\n"
+        "const unsigned long SETUP_AP_SENSOR_FAULT_WINDOW_MS = 30UL * 60UL * 1000UL;\n")
+    source = _replace(
+        source,
+        "unsigned long setupApHealthyPublishMs = 0;\n",
+        "unsigned long setupApHealthyPublishMs = 0;\n"
+        "unsigned long setupApCloseWindowMs    = SETUP_AP_HEALTHY_WINDOW_MS;\n")
+    source = _replace(
+        source,
+        "void armSetupApLifetimeAfterHealthyPublish();\n",
+        "void armSetupApLifetimeAfterHealthyPublish(bool sensorValid);\n")
+    # The staged archive logs with Serial.println, the maintained source with
+    # CONTROLLER_LOG_PRINTLN; keep whichever the file uses.
+    log = None
+    for candidate in ("CONTROLLER_LOG_PRINTLN", "Serial.println"):
+        old_body = (
+            "void armSetupApLifetimeAfterHealthyPublish() {\n"
+            "  recoverySetupApLatched = false;\n"
+            "  if (!setupApStarted || setupApExpiryArmed) return;\n"
+            "  setupApHealthyPublishMs = millis();\n"
+            "  setupApExpiryArmed = true;\n"
+            "  " + candidate + "(\"[AP] Valid sensor telemetry published; setup AP will close in 10 minutes.\");\n"
+            "}\n")
+        if source.count(old_body) == 1:
+            log = candidate
+            break
+    if log is None:
+        raise RuntimeError("Athena-4 overlay needs review: armSetupApLifetimeAfterHealthyPublish")
+    source = source.replace(
+        old_body,
+        "void armSetupApLifetimeAfterHealthyPublish(bool sensorValid) {\n"
+        "  recoverySetupApLatched = false;\n"
+        "  if (!setupApStarted) return;\n"
+        "  if (setupApExpiryArmed) {\n"
+        "    // Valid telemetry during the longer sensor-fault window: the board is\n"
+        "    // now fully healthy, so use the normal 10 min from this publish.\n"
+        "    if (sensorValid && setupApCloseWindowMs != SETUP_AP_HEALTHY_WINDOW_MS) {\n"
+        "      setupApHealthyPublishMs = millis();\n"
+        "      setupApCloseWindowMs = SETUP_AP_HEALTHY_WINDOW_MS;\n"
+        "      " + log + "(\"[AP] Sensor telemetry is valid now; setup AP will close in 10 minutes.\");\n"
+        "    }\n"
+        "    return;\n"
+        "  }\n"
+        "  setupApHealthyPublishMs = millis();\n"
+        "  setupApExpiryArmed = true;\n"
+        "  setupApCloseWindowMs = sensorValid ? SETUP_AP_HEALTHY_WINDOW_MS\n"
+        "                                     : SETUP_AP_SENSOR_FAULT_WINDOW_MS;\n"
+        "  " + log + "(sensorValid\n"
+        "    ? \"[AP] Valid sensor telemetry published; setup AP will close in 10 minutes.\"\n"
+        "    : \"[AP] Network and dashboard work but the sensor is faulty; setup AP will close in 30 minutes.\");\n"
+        "}\n")
+    source = _replace(
+        source,
+        "      millis() - setupApHealthyPublishMs < SETUP_AP_HEALTHY_WINDOW_MS) {\n",
+        "      millis() - setupApHealthyPublishMs < setupApCloseWindowMs) {\n")
+    source = _replace(
+        source,
+        "        // Broker acceptance alone is not end-to-end recovery: Mosquitto may be\n"
+        "        // alive while the Node dashboard is stopped. Only a valid sensor frame\n"
+        "        // plus a fresh application heartbeat may begin the AP close window.\n"
+        "        if (sensorOk && nodeServerHeartbeatFresh(lastPublishOkMs)) {\n"
+        "          armSetupApLifetimeAfterHealthyPublish();\n"
+        "        }\n",
+        "        // Broker acceptance alone is not end-to-end recovery: Mosquitto may be\n"
+        "        // alive while the Node dashboard is stopped. A fresh application\n"
+        "        // heartbeat must accompany the publish. Valid sensor data starts the\n"
+        "        // 10 min close window; a faulty sensor the 30 min one, so a board\n"
+        "        // without a working sensor does not keep its AP (and radio) on for ever.\n"
+        "        if (sensorOk && nodeServerHeartbeatFresh(lastPublishOkMs)) {\n"
+        "          armSetupApLifetimeAfterHealthyPublish(true);\n"
+        "        } else if (nodeServerHeartbeatFresh(lastPublishOkMs)) {\n"
+        "          armSetupApLifetimeAfterHealthyPublish(false);\n"
+        "        }\n")
+    return source

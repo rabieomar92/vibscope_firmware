@@ -258,6 +258,9 @@ const unsigned long AP_CLIENT_SENSOR_INTERVAL_MS = 500;   // prioritize setup HT
 const unsigned long OFFLINE_SENSOR_INTERVAL_MS   = 2000;  // no telemetry path: retain health sampling without needless bus/CPU load
 const unsigned long SENSOR_FAULT_INTERVAL_MS     = 2000;  // failed bus: prevent 10 Hz invalid-payload and retry churn
 const unsigned long SETUP_AP_HEALTHY_WINDOW_MS   = 10UL * 60UL * 1000UL; // close AP 10 min after first valid MQTT publish
+// [Athena-4] Network and dashboard proven, sensor faulty: close the AP after
+// 30 min. An open SoftAP stops WiFi modem sleep and heats the board.
+const unsigned long SETUP_AP_SENSOR_FAULT_WINDOW_MS = 30UL * 60UL * 1000UL;
 const bool          VERBOSE_SERIAL              = false; // true only for deep debug. Keeps serial quiet + loop smooth.
 const unsigned long HEARTBEAT_INTERVAL_MS       = 5000;  // serial heartbeat: uptime/heap/status
 const uint32_t      WDT_TIMEOUT_S               = 8;     // hardware watchdog: reset if loop() hangs > 8 s
@@ -321,6 +324,7 @@ bool        setupApRestartPending      = false;
 unsigned long setupApRestartAfterMs    = 0;
 bool        setupApExpiryArmed      = false;
 unsigned long setupApHealthyPublishMs = 0;
+unsigned long setupApCloseWindowMs    = SETUP_AP_HEALTHY_WINDOW_MS;
 bool        recoverySetupApLatched  = false;
 bool        recoverySetupApAttempted = false;
 unsigned long lastRecoverySetupApAttemptMs = 0;
@@ -523,7 +527,7 @@ void generateDeviceId();
 void startSetupPortal();
 void activateRecoverySetupPortal(const char *reason);
 void serviceSetupApLifetime();
-void armSetupApLifetimeAfterHealthyPublish();
+void armSetupApLifetimeAfterHealthyPublish(bool sensorValid);
 void announceSetupPortal(const char *reason);
 void beginStaConnection(const char *reason);
 void serviceWiFi();
@@ -2572,12 +2576,26 @@ void activateRecoverySetupPortal(const char *reason) {
   }
 }
 
-void armSetupApLifetimeAfterHealthyPublish() {
+void armSetupApLifetimeAfterHealthyPublish(bool sensorValid) {
   recoverySetupApLatched = false;
-  if (!setupApStarted || setupApExpiryArmed) return;
+  if (!setupApStarted) return;
+  if (setupApExpiryArmed) {
+    // Valid telemetry during the longer sensor-fault window: the board is
+    // now fully healthy, so use the normal 10 min from this publish.
+    if (sensorValid && setupApCloseWindowMs != SETUP_AP_HEALTHY_WINDOW_MS) {
+      setupApHealthyPublishMs = millis();
+      setupApCloseWindowMs = SETUP_AP_HEALTHY_WINDOW_MS;
+      CONTROLLER_LOG_PRINTLN("[AP] Sensor telemetry is valid now; setup AP will close in 10 minutes.");
+    }
+    return;
+  }
   setupApHealthyPublishMs = millis();
   setupApExpiryArmed = true;
-  CONTROLLER_LOG_PRINTLN("[AP] Valid sensor telemetry published; setup AP will close in 10 minutes.");
+  setupApCloseWindowMs = sensorValid ? SETUP_AP_HEALTHY_WINDOW_MS
+                                     : SETUP_AP_SENSOR_FAULT_WINDOW_MS;
+  CONTROLLER_LOG_PRINTLN(sensorValid
+    ? "[AP] Valid sensor telemetry published; setup AP will close in 10 minutes."
+    : "[AP] Network and dashboard work but the sensor is faulty; setup AP will close in 30 minutes.");
 }
 
 void serviceSetupApLifetime() {
@@ -2586,7 +2604,7 @@ void serviceSetupApLifetime() {
   return;
 #endif
   if (!setupApStarted || !setupApExpiryArmed ||
-      millis() - setupApHealthyPublishMs < SETUP_AP_HEALTHY_WINDOW_MS) {
+      millis() - setupApHealthyPublishMs < setupApCloseWindowMs) {
     return;
   }
 
@@ -5494,10 +5512,14 @@ void publishData() {
         lastPublishOkMs = millis();
         mqttSessionProgressMs = lastPublishOkMs;
         // Broker acceptance alone is not end-to-end recovery: Mosquitto may be
-        // alive while the Node dashboard is stopped. Only a valid sensor frame
-        // plus a fresh application heartbeat may begin the AP close window.
+        // alive while the Node dashboard is stopped. A fresh application
+        // heartbeat must accompany the publish. Valid sensor data starts the
+        // 10 min close window; a faulty sensor the 30 min one, so a board
+        // without a working sensor does not keep its AP (and radio) on for ever.
         if (sensorOk && nodeServerHeartbeatFresh(lastPublishOkMs)) {
-          armSetupApLifetimeAfterHealthyPublish();
+          armSetupApLifetimeAfterHealthyPublish(true);
+        } else if (nodeServerHeartbeatFresh(lastPublishOkMs)) {
+          armSetupApLifetimeAfterHealthyPublish(false);
         }
       } else {
         saturatingAdd(publishFailCount);

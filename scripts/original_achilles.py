@@ -90,6 +90,7 @@ source = athena4_overlay["apply_factory_network"](source)
 source = athena4_overlay["apply_chip_serial"](source)
 source = athena4_overlay["apply_unit_ap_password"](source)
 source = athena4_overlay["apply_setup_page_look"](source)
+source = athena4_overlay["apply_setup_ap_sensor_fault_close"](source)
 source = athena4_overlay["apply_version"](source)
 staged_main.write_text(source, encoding="utf-8")
 

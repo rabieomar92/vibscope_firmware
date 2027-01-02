@@ -47,8 +47,16 @@ assert.match(serviceMqttBody, /mqttClient\.subscribe\(NODE_SERVER_HEARTBEAT_TOPI
 assert.doesNotMatch(serviceMqttBody, /setupApExpiryArmed\s*=\s*true/,
   'a heartbeat alone must not close the recovery AP');
 assert.match(publishDataBody,
-  /sensorOk\s*&&\s*nodeServerHeartbeatFresh\(lastPublishOkMs\)[\s\S]*?armSetupApLifetimeAfterHealthyPublish\(\)/,
-  'only end-to-end valid telemetry may arm AP expiry');
+  /sensorOk\s*&&\s*nodeServerHeartbeatFresh\(lastPublishOkMs\)[\s\S]*?armSetupApLifetimeAfterHealthyPublish\(true\)/,
+  'valid end-to-end telemetry arms the normal AP expiry');
+// Every arming path needs a published document plus a fresh dashboard
+// heartbeat; a faulty sensor only chooses the longer (30 min) window.
+assert.doesNotMatch(publishDataBody,
+  /if \(!?sensorOk\)\s*\{\s*armSetupApLifetimeAfterHealthyPublish/,
+  'sensor state alone must never arm AP expiry');
+assert.match(publishDataBody,
+  /else if \(nodeServerHeartbeatFresh\(lastPublishOkMs\)\) \{\s*armSetupApLifetimeAfterHealthyPublish\(false\)/,
+  'a faulty sensor must not keep the AP (and radio) on for ever');
 assert.match(publishDataBody,
   /mqttClient\.connected\(\)[\s\S]*?nodeServerHeartbeatFresh\(ts\)[\s\S]*?!setupApBlockingStaAssociation\(\)/,
   'full telemetry must require an end-to-end live Node server');
